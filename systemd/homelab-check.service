@@ -1,5 +1,5 @@
 [Unit]
-Description=Homelab: is the camera live? Tell once when it stops and when it's back; write the page's status
+Description=Homelab: is the camera live, and the machine well? Tell once when it stops and when it's back; write the page's status
 
 [Service]
 Type=oneshot

@@ -1,6 +1,6 @@
 # Homelab
 
-Your home, watched from one small Linux machine (today: homepi). A USB camera you turn on when you
+Your home, watched from one small Linux machine (such as homepi or workpi). A USB camera you turn on when you
 leave: you see it from your phone, and each movement sends you a photo. And one `alarm` command
 anything else can use to tell you something. It costs nothing, and while the camera is off, nothing
 runs for it.
@@ -8,7 +8,7 @@ runs for it.
 ## How it works
 
 ```
-                 on homepi, while the camera is on                on your phone
+                 on the machine, while the camera is on           on your phone
  camera ──► camera program ──► motion photo ──► alarm ──► ntfy.sh ──► ntfy app: the alarm
    (USB)    (live stream and                               (topic)
              motion detection)
@@ -39,9 +39,19 @@ runs for it.
     still gets every photo, and alarms return at midnight.
   - **Light isn't someone:** the first 10 seconds after the camera starts (its light settling)
     and a change of almost the whole picture at once (a lamp switched on) are ignored.
+- **The day's recording,** while the camera is on (live view or motion alarms): a picture every 5
+  seconds, kept 24 hours. On the page, pick an hour, then drag through it or play it (about ten
+  pictures a second, on into the next hour). It's pictures, not video: about 2 GB a day, and no
+  new program. Off still means off: nothing is recorded. While the disk has less than 2 GB free,
+  the oldest hours go first, and the page says so.
 - **Camera health,** while it's on (live view or motion alarms): a check every minute. If the picture stops (unplugged, or
   stuck), you hear once, it restarts by itself, and you hear again when it's back.
-- **The page:** the live view, the switch, the camera's state and the last week's motion photos.
+- **The machine's health,** camera on or off, in the same minute check: you hear once, and once
+  when it's over, if the disk has less than 2 GB free, if it reaches 80 °C (a Raspberry Pi then
+  slows itself down; over below 70 °C), or if a homelab service stopped (the firewall, the page's
+  switch, the camera's or the motion photos' watch). Each alarm says what to do.
+- **The page:** the live view, the switch, the camera's state, the day's recording and the last
+  week's motion photos.
   Tapping an alarm opens it.
 
 ## Where things live
@@ -50,7 +60,7 @@ runs for it.
 |---|---|---|
 | **The alarm topic**, the only secret | `/etc/homelab/alarm.conf` on each machine that sends, and your ntfy app | root and the `alarm` group |
 | Settings | `/etc/homelab/homelab.conf` (this machine's), `/opt/homelab/defaults.conf` (homelab's) | anyone on the machine (no secrets) |
-| Motion photos and state | `/var/lib/homelab` | the `homelab` user and root |
+| Motion photos, the recording and state | `/var/lib/homelab` | the `homelab` user and root |
 | Programs and the page | `/opt/homelab`, `/usr/local/bin/alarm` | anyone (it's this repo) |
 | The code | this repo | no secrets in it, ever |
 
@@ -131,6 +141,8 @@ Two files, read in this order:
 | `ALARMS_PER_DAY` | alarms a day before a notice and a pause until midnight | `200` |
 | `WARMUP` | seconds after the camera starts in which movement is ignored | `10` |
 | `KEEP_DAYS` | days to keep motion photos | `7` |
+| `RECORD_EVERY` | seconds between the recording's pictures (`0`: no recording) | `5` |
+| `RECORD_HOURS` | hours to keep the recording | `24` |
 
 Use the long option names: the motion plugin doesn't take `-l`.
 
@@ -167,7 +179,7 @@ alarm -p 5 -g warning "Water" "The leak sensor is wet" photo.jpg
 
 ## With Shipify
 
-Homelab shares homepi with a Shipify box. They don't touch:
+Homelab can share its machine (homepi or workpi) with a Shipify box. They don't touch:
 
 - **Shipify talks; homelab alarms.** Shipify's work and replies stay in Shipify's chats, and
   nothing of Shipify calls `alarm`. Shipify can change this repo by a PR (`homelab: …`), tested by
@@ -209,6 +221,9 @@ Logs: `journalctl -u 'homelab-*'`. Status: `systemctl list-units 'homelab-*'`.
   phone and here). For more, or for photos that never leave home, run your own ntfy server and
   give `install --topic` its address: `https://your.server/topic`.
 - **Pixel motion,** not people: light changes and pets can trip it. `--zones` and `--motion` tune it.
+- **The recording is pictures, not video:** one every `RECORD_EVERY` seconds, so a quick moment
+  between two pictures isn't in it (motion photos catch those). Each day at 1280x720 takes about
+  2 GB; at `RECORD_EVERY=1`, about 10 GB. Anyone who can open the page can play it.
 
 ## What's where
 
@@ -217,8 +232,9 @@ Logs: `journalctl -u 'homelab-*'`. Status: `systemctl list-units 'homelab-*'`.
 | `install` | the one command: set up, `alarm`, `remove` |
 | `bin/alarm` | the alarm command |
 | `lib/camera-run` | starts the camera program (only while the camera is on), with motion detection or without |
+| `lib/record` | the day's recording: a picture every few seconds, beside the camera program |
 | `lib/motion-send` | sends a new motion photo as an alarm |
-| `lib/check` | the minute check: camera health and old photos |
+| `lib/check` | the minute check: camera health, the machine's health, old photos and old recording |
 | `lib/status` | the page's status: written by the check, a new photo and the switch |
 | `defaults.conf` | homelab's settings, before this machine's own |
 | `lib/camera-switch`, `lib/api` | the camera's switch, and the page's way to it |

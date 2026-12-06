@@ -23,8 +23,8 @@ export ALARM_CONF=$t/alarm.conf HOMELAB_CONF=$t/homelab.conf HOMELAB_VAR=$t/var 
   CAMERA_URL=http://127.0.0.1:$port HOMELAB_PROC=fake_mjpg HOMELAB_USER=$me \
   CAMERA_SWITCH=$root/lib/camera-switch HOMELAB_DEFAULTS=$root/defaults.conf HOMELAB_LIB=$root/lib
 echo "ALARM_URL=http://127.0.0.1:$port/secret_topic_123" > "$ALARM_CONF"
-# This machine's settings win over the defaults: no waits, frame bursts or alarm pacing, unless a test sets them.
-settings() { printf 'PAGE=https://home.example.ts.net:8443\nFRAME_DELAY=0\nFRAME_GAP=0\nBURST=0\nALARM_EVERY=0\n%s\n' "$@" > "$HOMELAB_CONF"; }
+# This machine's settings win over the defaults: no waits, frame bursts, alarm pacing or recording, unless a test sets them.
+settings() { printf 'PAGE=https://home.example.ts.net:8443\nFRAME_DELAY=0\nFRAME_GAP=0\nBURST=0\nALARM_EVERY=0\nRECORD_EVERY=0\n%s\n' "$@" > "$HOMELAB_CONF"; }
 settings
 mkdir -p "$HOMELAB_VAR/state" "$HOMELAB_VAR/data/motion"
 motion=$HOMELAB_VAR/data/motion state=$HOMELAB_VAR/state
@@ -272,6 +272,44 @@ lib/camera-switch view
 args=$(HOMELAB_MJPG=$t/mjpg lib/camera-run)
 expect "view: the live stream" has "$args" "output_http.so -l 127.0.0.1 -p 8080"
 expect "and no motion detection" hasnt "$args" "output_motion"
+mkdir "$t/lib"
+printf '#!/bin/sh\ntouch "%s"\n' "$t/recording" > "$t/lib/record"
+chmod +x "$t/lib/record"
+HOMELAB_MJPG=$t/mjpg HOMELAB_LIB=$t/lib lib/camera-run >/dev/null
+sleep 0.2
+expect "the camera program starts the day's recording beside it" is "$([ -e "$t/recording" ] && echo yes)" yes
+settings
+
+# record: a picture every RECORD_EVERY seconds while the camera is on, listed by the hour
+record=$HOMELAB_VAR/data/record
+lib/record
+expect "RECORD_EVERY=0: no recording" is "$([ -e "$record" ] && echo there || echo none)" none
+settings RECORD_EVERY=5
+echo frame-r > "$t/snapshot"
+lib/record once
+hour=$(find "$record" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
+mmss=$(cat "$record/$hour/index.txt")
+expect "a picture goes in this hour's folder" is "$hour" "$(date +%Y%m%d%H)"
+expect "named by its minute and second" is "$(cat "$record/$hour/$mmss.jpg")" frame-r
+rm "$t/snapshot"
+lib/record once 2>/dev/null && code=0 || code=$?
+expect "no picture from the camera: nothing saved, nothing listed" is "$code $(wc -l < "$record/$hour/index.txt") $(find "$record" -name '*.new' | wc -l)" "1 1 0"
+
+# check: hours older than RECORD_HOURS go; on a nearly full disk, the oldest go first
+rm -f "$state/camera-on"
+old=$(date -d '-30 hours' +%Y%m%d%H) kept=$(date -d '-20 hours' +%Y%m%d%H)
+mkdir -p "$record/$old" "$record/$kept" "$record/notes"
+lib/check
+expect "hours older than RECORD_HOURS are deleted" is "$([ -e "$record/$old" ] && echo there || echo gone)" gone
+expect "newer hours stay" is "$([ -e "$record/$kept" ] && [ -e "$record/$hour" ] && echo there)" there
+expect "and anything else there is left alone" is "$([ -e "$record/notes" ] && echo there)" there
+expect "the page lists the hours, newest first" is "$(jq -r '.record.hours | join(" ")' "$HOMELAB_VAR/data/status.json")" "$hour $kept"
+expect "and how often it records" is "$(jq -r '.record.every' "$HOMELAB_VAR/data/status.json")" 5
+HOMELAB_MIN_FREE_KB=999999999999 lib/check
+expect "a nearly full disk: only the newest hour stays" is "$(jq -r '.record.hours | join(" ")' "$HOMELAB_VAR/data/status.json")" "$hour"
+expect "and the page says why" has "$(jq -r .record.note "$HOMELAB_VAR/data/status.json")" "less than 2 GB free"
+lib/check
+expect "with room again, the note goes" is "$(jq -r .record.note "$HOMELAB_VAR/data/status.json")" ""
 settings
 
 # api: one HTTP request on stdin, the answer on stdout

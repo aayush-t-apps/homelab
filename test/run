@@ -329,6 +329,10 @@ n=$(sent)
 lib/update
 expect "only docs: no install, no alarm" is "$(calls) $(sent)" "1 $n"
 expect "and it counts as installed" is "$(cat "$t/installed")" "$(git -C "$t/src" rev-parse HEAD)"
+mkdir -p "$t/work/docs"
+change docs/design.md
+lib/update
+expect "only a design doc: no install, no alarm" is "$(calls) $(sent)" "1 $n"
 change lib/x
 touch "$t/install-fails"
 lib/update 2>/dev/null || true

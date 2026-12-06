@@ -227,3 +227,4 @@ Logs: `journalctl -u 'homelab-*'`. Status: `systemctl list-units 'homelab-*'`.
 | `systemd/` | the services: `homelab-camera` (and its path: on when the camera is), `homelab-motion` (path), `homelab-check` (timer), `homelab-api` (socket), `homelab-firewall`, `homelab-update` (timer) |
 | `www/index.html` | the page |
 | `test/run` | the tests, against a stand-in for ntfy and the camera |
+| `docs/` | designs, for your yes before they're built (an update doesn't install them) |

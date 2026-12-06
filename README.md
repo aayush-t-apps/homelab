@@ -1,6 +1,6 @@
 # Homelab
 
-Your home, watched from one small Linux machine (today: homepi). A USB camera you turn on when you
+Your home, watched from one small Linux machine (such as homepi or workpi). A USB camera you turn on when you
 leave: you see it from your phone, and each movement sends you a photo. And one `alarm` command
 anything else can use to tell you something. It costs nothing, and while the camera is off, nothing
 runs for it.
@@ -8,7 +8,7 @@ runs for it.
 ## How it works
 
 ```
-                 on homepi, while the camera is on                on your phone
+                 on the machine, while the camera is on           on your phone
  camera ──► camera program ──► motion photo ──► alarm ──► ntfy.sh ──► ntfy app: the alarm
    (USB)    (live stream and                               (topic)
              motion detection)
@@ -46,6 +46,10 @@ runs for it.
   the oldest hours go first, and the page says so.
 - **Camera health,** while it's on (live view or motion alarms): a check every minute. If the picture stops (unplugged, or
   stuck), you hear once, it restarts by itself, and you hear again when it's back.
+- **The machine's health,** camera on or off, in the same minute check: you hear once, and once
+  when it's over, if the disk has less than 2 GB free, if it reaches 80 °C (a Raspberry Pi then
+  slows itself down; over below 70 °C), or if a homelab service stopped (the firewall, the page's
+  switch, the camera's or the motion photos' watch). Each alarm says what to do.
 - **The page:** the live view, the switch, the camera's state, the day's recording and the last
   week's motion photos.
   Tapping an alarm opens it.
@@ -175,7 +179,7 @@ alarm -p 5 -g warning "Water" "The leak sensor is wet" photo.jpg
 
 ## With Shipify
 
-Homelab shares homepi with a Shipify box. They don't touch:
+Homelab can share its machine (homepi or workpi) with a Shipify box. They don't touch:
 
 - **Shipify talks; homelab alarms.** Shipify's work and replies stay in Shipify's chats, and
   nothing of Shipify calls `alarm`. Shipify can change this repo by a PR (`homelab: …`), tested by
@@ -230,7 +234,7 @@ Logs: `journalctl -u 'homelab-*'`. Status: `systemctl list-units 'homelab-*'`.
 | `lib/camera-run` | starts the camera program (only while the camera is on), with motion detection or without |
 | `lib/record` | the day's recording: a picture every few seconds, beside the camera program |
 | `lib/motion-send` | sends a new motion photo as an alarm |
-| `lib/check` | the minute check: camera health, old photos and old recording |
+| `lib/check` | the minute check: camera health, the machine's health, old photos and old recording |
 | `lib/status` | the page's status: written by the check, a new photo and the switch |
 | `defaults.conf` | homelab's settings, before this machine's own |
 | `lib/camera-switch`, `lib/api` | the camera's switch, and the page's way to it |

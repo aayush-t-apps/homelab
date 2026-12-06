@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # homelab-check, every minute: while the camera is on, is its picture live? You hear once when it
-# stops and once when it's back. It also clears out old photos and recording, and writes the page's
-# status.
+# stops and once when it's back. The same for the machine: a nearly full disk, heat, a homelab
+# service that stopped. It also clears out old photos and recording, and writes the page's status.
 set -euo pipefail
 # shellcheck source=/dev/null
 . "${HOMELAB_DEFAULTS:-/opt/homelab/defaults.conf}"
@@ -70,6 +70,42 @@ watch() {
 }
 
 [ ! -e "$state/camera-on" ] || watch # off: nothing to check
+
+# The machine itself, camera on or off: a nearly full disk, heat, or a homelab service that stopped.
+# You hear once when it starts and once when it's over (state/health-*).
+health() { # what, bad (yes, no, or keep: no change), title, message, title when over, message when over
+  local file=$state/health-$1
+  if [ "$2" = yes ] && [ ! -e "$file" ]; then
+    touch "$file"
+    send 4 warning "$3" "$4"
+  elif [ "$2" = no ] && [ -e "$file" ]; then
+    rm -f "$file"
+    send 2 white_check_mark "$5" "$6"
+  fi
+}
+yes_if() { if "$@"; then echo yes; else echo no; fi; }
+host=$(hostname)
+min_free_kb=${HOMELAB_MIN_FREE_KB:-2097152}
+free_kb=$(df -Pk "$var" | awk 'NR == 2 { print $4 }')
+health disk "$(yes_if [ "$free_kb" -lt "$min_free_kb" ])" \
+  "Disk almost full on $host" "Less than 2 GB free: the recording keeps only its newest hours. Free some space (sudo du -xh -d 2 / | sort -h | tail shows what's big)." \
+  "Disk has room again on $host" "More than 2 GB free."
+# A Raspberry Pi slows itself down at 80 °C. Over at 70 °C, so a few degrees up and down isn't news.
+milli=$(cat "${HOMELAB_THERMAL:-/sys/class/thermal/thermal_zone0/temp}" 2>/dev/null || true)
+if [[ $milli =~ ^[0-9]+$ ]]; then
+  c=$((milli / 1000)) hot=keep
+  if [ "$c" -ge 80 ]; then hot=yes; elif [ "$c" -lt 70 ]; then hot=no; fi
+  health heat "$hot" "Running hot on $host" "$c °C: it slows itself down to cool. Give it air, a heatsink or a fan." \
+    "Cool again on $host" "$c °C."
+fi
+# Only what nothing else watches: the camera has its own check, and the update its own alarm.
+watched=(homelab-firewall.service homelab-api.socket homelab-camera.path homelab-motion.path)
+if failed=$("${SYSTEMCTL:-systemctl}" list-units --failed --plain --no-legend "${watched[@]}" 2>/dev/null); then
+  failed=$(awk '{ print $1 }' <<< "$failed" | paste -sd ' ' -)
+  health services "$(yes_if [ -n "$failed" ])" \
+    "Homelab stopped on $host" "Not running: $failed. To see why: journalctl -u ${failed%% *} -n 20. Running sudo /opt/homelab/src/install again starts it." \
+    "Homelab running again on $host" "Its services are all running."
+fi
 
 # Clear out the motion plugin's grey debug frames at once, and photos after KEEP_DAYS.
 find "$motion" -maxdepth 1 -name 'debug_*.jpg' -mmin +1 -delete

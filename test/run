@@ -21,7 +21,12 @@ for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$port/snapshot" &&
 me=$(id -un)
 export ALARM_CONF=$t/alarm.conf HOMELAB_CONF=$t/homelab.conf HOMELAB_VAR=$t/var ALARM_BIN=$root/bin/alarm \
   CAMERA_URL=http://127.0.0.1:$port HOMELAB_PROC=fake_mjpg HOMELAB_USER=$me \
-  CAMERA_SWITCH=$root/lib/camera-switch HOMELAB_DEFAULTS=$root/defaults.conf HOMELAB_LIB=$root/lib
+  CAMERA_SWITCH=$root/lib/camera-switch HOMELAB_DEFAULTS=$root/defaults.conf HOMELAB_LIB=$root/lib \
+  HOMELAB_THERMAL=$t/temp SYSTEMCTL=$t/systemctl
+# The machine's health: 45 °C, and no failed service, unless a test says so.
+echo 45000 > "$t/temp"
+printf '#!/bin/sh\ncat "%s" 2>/dev/null || true\n' "$t/failed" > "$t/systemctl"
+chmod +x "$t/systemctl"
 echo "ALARM_URL=http://127.0.0.1:$port/secret_topic_123" > "$ALARM_CONF"
 # This machine's settings win over the defaults: no waits, frame bursts, alarm pacing or recording, unless a test sets them.
 settings() { printf 'PAGE=https://home.example.ts.net:8443\nFRAME_DELAY=0\nFRAME_GAP=0\nBURST=0\nALARM_EVERY=0\nRECORD_EVERY=0\n%s\n' "$@" > "$HOMELAB_CONF"; }
@@ -305,12 +310,45 @@ expect "newer hours stay" is "$([ -e "$record/$kept" ] && [ -e "$record/$hour" ]
 expect "and anything else there is left alone" is "$([ -e "$record/notes" ] && echo there)" there
 expect "the page lists the hours, newest first" is "$(jq -r '.record.hours | join(" ")' "$HOMELAB_VAR/data/status.json")" "$hour $kept"
 expect "and how often it records" is "$(jq -r '.record.every' "$HOMELAB_VAR/data/status.json")" 5
+n=$(sent)
 HOMELAB_MIN_FREE_KB=999999999999 lib/check
 expect "a nearly full disk: only the newest hour stays" is "$(jq -r '.record.hours | join(" ")' "$HOMELAB_VAR/data/status.json")" "$hour"
 expect "and the page says why" has "$(jq -r .record.note "$HOMELAB_VAR/data/status.json")" "less than 2 GB free"
+expect "and one alarm, with the camera off too" is "$(sent) $(last .query.title)" "$((n + 1)) Disk almost full on $(hostname)"
+HOMELAB_MIN_FREE_KB=999999999999 lib/check
+expect "still nearly full: no second alarm" is "$(sent)" "$((n + 1))"
 lib/check
 expect "with room again, the note goes" is "$(jq -r .record.note "$HOMELAB_VAR/data/status.json")" ""
+expect "with a quiet alarm" is "$(last '.query.title + " " + .query.priority')" "Disk has room again on $(hostname) 2"
 settings
+
+# check: heat, and a homelab service that stopped
+n=$(sent)
+echo 82000 > "$t/temp"
+lib/check
+expect "80 °C or more: one alarm" is "$(sent) $(last .query.title)" "$((n + 1)) Running hot on $(hostname)"
+expect "saying how hot" has "$(last .body)" "82 °C"
+echo 75000 > "$t/temp"
+lib/check
+expect "a few degrees less isn't news" is "$(sent)" "$((n + 1))"
+echo 60000 > "$t/temp"
+lib/check
+expect "below 70 °C: cool again, quietly" is "$(last '.query.title + " " + .query.priority')" "Cool again on $(hostname) 2"
+n=$(sent)
+echo "homelab-firewall.service loaded failed failed Homelab: firewall" > "$t/failed"
+lib/check
+expect "a stopped service: one alarm" is "$(sent) $(last .query.title)" "$((n + 1)) Homelab stopped on $(hostname)"
+expect "naming it, and what to do" has "$(last .body)" "Not running: homelab-firewall.service. To see why: journalctl -u homelab-firewall.service"
+lib/check
+expect "still stopped: no second alarm" is "$(sent)" "$((n + 1))"
+rm "$t/failed"
+lib/check
+expect "running again: a quiet alarm" is "$(last .query.title)" "Homelab running again on $(hostname)"
+printf '#!/bin/sh\nexit 1\n' > "$t/systemctl.broken"
+chmod +x "$t/systemctl.broken"
+n=$(sent)
+SYSTEMCTL=$t/systemctl.broken lib/check
+expect "systemd not answering isn't a stopped service" is "$(sent)" "$n"
 
 # api: one HTTP request on stdin, the answer on stdout
 ask() { printf '%s\r\n' "$@" "" | lib/api; }

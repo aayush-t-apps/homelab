@@ -79,6 +79,25 @@ Pi-hole](https://tailscale.com/kb/1114/pi-hole)).
   Tailscale's guide says). So homepi's own lookups, its alarms, its daily update and the
   Shipify box on it don't depend on AdGuard Home. That alarm can always go out.
 
+## When a site breaks, and looking after it
+
+- **Few breaks to start with:** one block list, the AdGuard DNS filter. It is made for ads and
+  trackers, with few broken sites. Install adds no stricter lists. You can add more on the admin
+  page, at your choice.
+- **A site or an app breaks** (a link that doesn't open, a login that fails): on the admin page,
+  open **Query log**, find the name that was blocked at that time, and tap **Unblock**. It works
+  at once (the phone can keep the old answer for a minute).
+- **Just now, without looking:** on the admin page, **Disable protection** for 1 minute, 10
+  minutes or 1 hour. Blocking comes back by itself. Or turn Tailscale off on the phone for a
+  moment.
+- **Nothing to look after day to day:** the block list updates itself every day. The program
+  updates by a PR you merge. The log keeps 7 days. Your unblocked names and other changes stay
+  through every update.
+- **One place for it all:** the admin page. Nothing of it is on the router, on your phones or
+  in another account.
+- **Turning it off:** `MODULES=` on homepi, or for your devices only, **Override DNS servers**
+  off in Tailscale's admin console. The first removes all of it, your unblocked names too.
+
 ## Security
 
 - **Everything goes through Tailscale.** A phone's lookups travel to homepi inside Tailscale's

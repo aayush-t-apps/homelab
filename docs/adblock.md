@@ -81,9 +81,14 @@ Pi-hole](https://tailscale.com/kb/1114/pi-hole)).
 
 ## Security
 
-- **DNS (port 53)** listens only on homepi's Tailscale addresses (IPv4 and IPv6). Only your
-  tailnet's devices reach it: the internet and your home network have no route to those
-  addresses.
+- **Everything goes through Tailscale.** A phone's lookups travel to homepi inside Tailscale's
+  encrypted tunnel (WireGuard), and homepi sends them on encrypted (DNS over HTTPS). Nothing is
+  open on the router or to the internet. The admin page uses Tailscale Serve (your tailnet
+  only), never Tailscale Funnel (the internet).
+- **DNS (port 53)** listens only on homepi's Tailscale addresses (IPv4 and IPv6). The internet
+  and your home network have no route to those addresses. To be sure, the module's firewall
+  rule also drops port 53 traffic that doesn't come in through Tailscale (`tailscale0`): a
+  device on your home network can't use it even if it tries.
 - **The admin page** listens on `127.0.0.1:8082`. Tailscale serves it to your devices on port
   8444, as it serves the camera's page on 8443. Ports 8082 and 8444 go into homelab's firewall
   rule (`lib/firewall`): other users on homepi, such as a Shipify box's agent runs, can't open
@@ -119,6 +124,7 @@ modules/adblock/
 | | |
 |---|---|
 | `PORTS` | the local TCP ports it uses: they go into homelab's firewall rule |
+| `TAILNET_PORTS` | the ports it serves to your devices: the firewall drops traffic to them that doesn't come in through Tailscale (`53` for ad blocking) |
 | `module_up` | install it or bring it up to date. A second run changes nothing, and keeps its settings |
 | `module_check` | the checks: each prints ✓ or says what to fix, as install's own checks do |
 | `module_down` | remove all of it: service, page, files and settings |
@@ -137,8 +143,9 @@ none. A machine with only the alarm command (`install alarm`) runs no modules.
 - **A module taken out of `MODULES`:** the next install runs its `module_down`. Nothing of it is
   left behind.
 - **`install remove`:** each module's `module_down`, then the rest, as today.
-- **The firewall rule:** homelab's ports (8080, 8081, 8443) and each module's `PORTS`. Install
-  writes the list to `/opt/homelab/ports`, and `lib/firewall` reads it.
+- **The firewall rule:** homelab's ports (8080, 8081, 8443) and each module's `PORTS`, closed
+  to other users on the machine; and each module's `TAILNET_PORTS`, open only through
+  Tailscale. Install writes both lists to `/opt/homelab/ports`, and `lib/firewall` reads it.
 - **A module's alarm when its service gives up:** one small shared unit,
   `homelab-failed@.service`, which a module's service names in `OnFailure=`. Any later module
   gets that alarm the same way.
@@ -160,7 +167,12 @@ none. A machine with only the alarm command (`install alarm`) runs no modules.
      serves the admin page on port 8444.
   6. The first time only, sends one alarm with the one step left (below).
 - **`module_check`:** the service runs; DNS answers on homepi's Tailscale address; a name on the
-  block list gets no answer; the admin page answers; other users on homepi can't open it.
+  block list gets no answer; the admin page answers; other users on homepi can't open it. It
+  also confirms the protection at every install and daily update, and fails loudly if one is
+  missing: DNS and the admin page don't answer on homepi's home-network address; the admin page
+  listens only on `127.0.0.1`; `tailscale serve status` shows port 8444 for the tailnet only,
+  with no Funnel; the firewall rule holds ports 8082, 8444 and the `tailscale0`-only rule for
+  port 53.
 - **`module_down`:** stops and removes the service, the admin page on 8444, the program and its
   settings.
 - **No Tailscale on the machine:** the module warns and does nothing, as the page does today.
@@ -183,7 +195,7 @@ The default rules do.
 | File | Change |
 |---|---|
 | `install` | runs the modules (above); writes the ports list |
-| `lib/firewall` | reads the ports list |
+| `lib/firewall` | reads the ports list; drops traffic to tailnet-only ports that doesn't come in through Tailscale |
 | `modules/adblock/` | new: the module, its service and its first settings |
 | `systemd/homelab-failed@.service` | new: the alarm when a module's service gives up |
 | `defaults.conf` | `MODULES=adblock` |

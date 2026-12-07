@@ -196,6 +196,20 @@ none. A machine with only the alarm command (`install alarm`) runs no modules.
   settings.
 - **No Tailscale on the machine:** the module warns and does nothing, as the page does today.
 
+## Native, not a container
+
+Ad blocking runs native: one pinned program, and systemd's sandbox around it (its own user, only
+its own folder, only the right to listen on port 53). That is most of what a container adds,
+without podman as a new dependency on homepi.
+
+A container can't hold homelab itself: it is the installer, and it writes systemd units and
+firewall rules on the machine. Tailscale, the firewall, systemd and the camera also stay native:
+they manage the machine (its `tailscale0` device, its rules, its USB camera). An app such as
+AdGuard Home fits a container well, and the module contract doesn't care which way a module runs:
+a later module may be a podman container (a systemd quadlet), and ad blocking may move into one,
+with no change to `install`'s steps. That general setup — podman on each machine, images pinned
+and updated by a merge — is its own piece of work, past this repo.
+
 ## The one step that stays yours
 
 Tailscale's DNS settings are on Tailscale's website, so install can't change them. When the

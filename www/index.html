@@ -80,6 +80,22 @@
   .photos img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 12px; background: var(--panel); }
   .photos time { display: block; margin-top: 5px; font-size: 14px; color: var(--brass); }
   .empty { color: var(--muted); margin: 0; }
+  .hours { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 10px; scrollbar-width: thin; }
+  .hours button {
+    flex: none; font: inherit; font-size: 14px; font-weight: 650; border: 0; border-radius: 999px;
+    padding: 6px 12px; background: var(--panel); color: var(--ink); cursor: pointer;
+  }
+  .hours button[aria-pressed="true"] { background: var(--ink); color: var(--wall); }
+  .hours button:focus-visible, .scrub button:focus-visible { outline: 3px solid var(--brass); outline-offset: 2px; }
+  .frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .scrub { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  .scrub button {
+    flex: none; width: 44px; height: 44px; border: 0; border-radius: 50%; cursor: pointer;
+    font-size: 16px; background: var(--ink); color: var(--wall);
+  }
+  .scrub input { flex: 1; min-width: 0; accent-color: var(--brass); }
+  .scrub time { flex: none; min-width: 5.5em; text-align: right; color: var(--brass); font-size: 15px; }
+  .record-note { margin: 8px 2px 0; color: var(--muted); font-size: 15px; }
   a:focus-visible { outline: 3px solid var(--brass); outline-offset: 3px; }
   [hidden] { display: none !important; }
 </style>
@@ -112,6 +128,22 @@
     </div>
   </div>
   <p class="error" id="error" hidden></p>
+
+  <div class="photos-head">
+    <h2>Recording</h2>
+    <span id="rec-about"></span>
+  </div>
+  <div id="recording" hidden>
+    <div class="hours" id="hours" role="group" aria-label="Hour"></div>
+    <div class="view frame"><img id="rec-img" alt=""></div>
+    <div class="scrub">
+      <button type="button" id="rec-play" aria-label="Play">▶</button>
+      <input type="range" id="rec-pos" min="0" max="0" value="0" aria-label="Time in this hour">
+      <time id="rec-time"></time>
+    </div>
+  </div>
+  <p class="empty" id="rec-empty" hidden></p>
+  <p class="record-note" id="rec-note" hidden></p>
 
   <div class="photos-head">
     <h2>Motion photos</h2>
@@ -229,6 +261,90 @@
     if (watching) next();
   });
 
+  // The day's recording, an hour at a time: data/record/<YYYYMMDDHH>/index.txt lists the hour's
+  // pictures, <MMSS>.jpg. Drag through the hour, or play it: about ten pictures a second, on into
+  // the next hour, and the newest pictures as they come.
+  let hours = [], hour = null, frames = [], pos = 0, playing = false;
+  const hourDate = (h) => new Date(+h.slice(0, 4), h.slice(4, 6) - 1, +h.slice(6, 8), +h.slice(8, 10));
+  function hourLabel(h) {
+    const d = hourDate(h);
+    return (d.toDateString() === new Date().toDateString() ? "" : d.toLocaleDateString([], { weekday: "short" }) + " ") + clock(d);
+  }
+  async function openHour(h, at) { // at: the picture to show, or "end"
+    hour = h;
+    for (const b of $("hours").children) b.setAttribute("aria-pressed", b.dataset.hour === h);
+    let got = [];
+    try {
+      const r = await fetch(`/data/record/${h}/index.txt?${Date.now()}`, { cache: "no-store" });
+      if (r.ok) got = (await r.text()).split("\n").filter((f) => /^\d{4}$/.test(f));
+    } catch { /* an empty hour: nothing to show */ }
+    if (hour !== h) return; // another hour was picked meanwhile
+    frames = got;
+    $("rec-pos").max = Math.max(frames.length - 1, 0);
+    show(at === "end" ? frames.length - 1 : at);
+  }
+  function show(i) {
+    pos = Math.max(0, Math.min(i, frames.length - 1));
+    $("rec-pos").value = pos;
+    const f = frames[pos];
+    if (!f) { $("rec-img").removeAttribute("src"); $("rec-time").textContent = ""; return; }
+    const d = hourDate(hour);
+    d.setMinutes(+f.slice(0, 2), +f.slice(2));
+    $("rec-img").src = `/data/record/${hour}/${f}.jpg`;
+    $("rec-img").alt = `The camera, ${when(d)}`;
+    $("rec-time").textContent = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+  // Playing: the next picture once this one has loaded (or failed), so a slow link doesn't pile up.
+  function play(on) {
+    playing = on;
+    $("rec-play").textContent = on ? "❚❚" : "▶";
+    $("rec-play").setAttribute("aria-label", on ? "Pause" : "Play");
+    if (on) step();
+  }
+  async function step() {
+    if (!playing) return;
+    if (pos < frames.length - 1) { show(pos + 1); return; } // its load plays the next
+    const i = hours.indexOf(hour); // newest first
+    if (i > 0) { await openHour(hours[i - 1], 0); return; }
+    const n = frames.length;
+    await openHour(hour, n); // the newest hour: pictures taken since it opened
+    if (frames.length <= n) play(false);
+  }
+  const later = () => { if (playing) setTimeout(step, 100); };
+  $("rec-img").addEventListener("load", later);
+  $("rec-img").addEventListener("error", later);
+  $("rec-play").addEventListener("click", () => play(!playing));
+  $("rec-pos").addEventListener("input", (e) => { play(false); show(+e.target.value); });
+  $("hours").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) { play(false); openHour(b.dataset.hour, 0); }
+  });
+
+  function recording(rec) {
+    rec = rec || { every: 0, keep_hours: 0, note: "", hours: [] };
+    $("rec-about").textContent = rec.every ? `${rec.keep_hours} hours, a picture every ${rec.every} s` : "";
+    $("rec-note").hidden = !rec.note;
+    $("rec-note").textContent = rec.note ? `${rec.note[0].toUpperCase()}${rec.note.slice(1)}.` : "";
+    $("recording").hidden = rec.hours.length === 0;
+    $("rec-empty").hidden = rec.hours.length > 0;
+    $("rec-empty").textContent = rec.every
+      ? `Nothing recorded yet. While the camera is on, a picture every ${rec.every} seconds is kept for ${rec.keep_hours} hours.`
+      : "Recording is off (RECORD_EVERY=0 in this machine's settings).";
+    if (rec.hours.join() === hours.join()) return;
+    hours = rec.hours;
+    $("hours").replaceChildren(...[...hours].reverse().map((h) => { // oldest on the left
+      const b = document.createElement("button");
+      b.type = "button"; b.dataset.hour = h; b.textContent = hourLabel(h);
+      b.setAttribute("aria-pressed", h === hour);
+      return b;
+    }));
+    if (!hours.includes(hour)) { play(false); hour = null; }
+    if (hour === null && hours.length) {
+      openHour(hours[0], "end"); // the newest picture
+      $("hours").scrollLeft = $("hours").scrollWidth;
+    }
+  }
+
   async function refresh() {
     try {
       const [s, c] = await Promise.all([
@@ -261,6 +377,7 @@
       return li;
     }));
     $("empty").hidden = status.photos.length > 0;
+    recording(status.record);
   }
 
   refresh();

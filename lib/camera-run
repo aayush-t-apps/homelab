@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # homelab-camera: while the camera is on, the live stream on 127.0.0.1:8080 (mjpg-streamer) and,
 # with its motion plugin, a photo of each movement in /var/lib/homelab/data/motion. View only, the
-# live stream without the motion plugin. systemd starts it only while the camera is on or view only
+# live stream without the motion plugin. Both keep the day's recording (lib/record). systemd starts it only while the camera is on or view only
 # (homelab-camera.path). Waits while the camera is unplugged.
 set -euo pipefail
 # shellcheck source=/dev/null
@@ -24,4 +24,6 @@ if [ "$(cat "$on" 2>/dev/null)" != view ]; then
   date +%s > "$var/state/camera-started" # motion-send ignores the warm-up
   out+=(-o "$m/plugins/output_motion.so $MOTION --folder $var/data/motion")
 fi
+# The day's recording, beside the camera program: systemd stops both together.
+"${HOMELAB_LIB:-/opt/homelab/lib}/record" &
 exec "$m/mjpg_streamer" -i "$m/plugins/input_uvc.so -d $CAMERA -r $SIZE -f $FPS" "${out[@]}"

@@ -23,7 +23,7 @@ installed=$(cat "$installed_file" 2>/dev/null || true)
 [ "$installed" != "$new" ] || exit 0
 
 if [ -n "$installed" ] && git -C "$src" cat-file -e "$installed^{commit}" 2>/dev/null &&
-  ! git -C "$src" diff --name-only "$installed" "$new" | grep -qvE '^(README\.md|AGENTS\.md|test/|\.github/)'; then
+  ! git -C "$src" diff --name-only "$installed" "$new" | grep -qvE '^(README\.md|AGENTS\.md|docs/|test/|\.github/)'; then
   echo "$new" > "$installed_file" # only docs or tests: nothing to install
   exit 0
 fi

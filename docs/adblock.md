@@ -5,11 +5,11 @@ then follows in its own PR, which passes `test/run`.
 
 ## What you get
 
-- **Ads and trackers are blocked on your phone everywhere:** at home, on mobile data, on any
-  Wi-Fi. This works while Tailscale is on, on every device of your tailnet. The router needs no
-  change.
-- **One admin page,** at `https://homepi.<tailnet>.ts.net:8444`: what was blocked, and an
-  allowlist for a site that breaks. Only your devices reach it, through Tailscale.
+- **Ads and trackers are blocked on your home network:** phones, laptops, TVs and anything else
+  that gets DNS from your router. No app on each device, and no Tailscale for DNS.
+- **One admin page** to see what was blocked and to allow a site that breaks. It lives on homepi
+  only (`127.0.0.1:8082`), and if Tailscale is on there too, homelab serves it to you at
+  `https://homepi.<tailnet>.ts.net:8444` for remote access.
 - **Install and the daily update manage it,** as they manage the camera. A version change is a
   PR, and your merge is the approval.
 - **`install` gets modules.** Ad blocking is the first. A later service plugs in the same way,
@@ -18,21 +18,24 @@ then follows in its own PR, which passes `test/run`.
 ## How it works
 
 ```
- phone (Tailscale on) ──► MagicDNS (on the phone) ──► Tailscale ──► AdGuard Home on homepi ──► DNS over HTTPS
-   an app asks for          sends every lookup         (your          100.x.y.z:53:            to Cloudflare
-   ads.example.com          to the tailnet's DNS        devices       blocked: no answer        and Quad9
-                                                        only)         else: the real answer
+ phone or laptop on home Wi-Fi ──► router DHCP ──► homepi:53 ──► AdGuard Home ──► DNS over HTTPS
+   an app asks for                gives homepi      blocked: no      on homepi       to Cloudflare
+   ads.example.com                as its DNS        answer           192.168.x.y     and Quad9
+
+ workpi or your box ──► Tailscale ──► Tailscale Serve ──► admin page on 127.0.0.1:8082
+   remote access only               (optional)        https :8444
 ```
 
-1. In Tailscale's admin console, the tailnet's DNS has one nameserver: homepi's Tailscale
-   address. **Override DNS servers** is on. Then each device sends all its lookups there.
-2. AdGuard Home on homepi answers. It blocks the names on its lists (AdGuard DNS filter, by
+1. In your router's LAN or DHCP settings, set the DNS server it gives to clients to homepi's
+   home-network address.
+2. Devices on your home network then send their lookups to homepi.
+3. AdGuard Home on homepi answers. It blocks the names on its lists (AdGuard DNS filter, by
    default), and asks Cloudflare and Quad9 for the rest, encrypted (DNS over HTTPS).
-3. AdGuard Home listens only on homepi's Tailscale address. The internet and your home network
-   can't reach it.
+4. The admin page is not part of that DNS path. It stays on homepi only, and Tailscale is only
+   for remote access to it, not for ad blocking itself.
 
-This is Tailscale's own way to use a DNS server on a tailnet device ([Tailscale and
-Pi-hole](https://tailscale.com/kb/1114/pi-hole)).
+This is the normal home-network shape for a DNS ad blocker. It needs one router change, and then
+it works for devices on that network by itself.
 
 ## Which ad blocker
 
@@ -45,7 +48,7 @@ Pi-hole](https://tailscale.com/kb/1114/pi-hole)).
 | Settings | a file install writes once, then the admin page | its admin page | their website |
 | Cost and limits | free, no limit | free, no limit | free to 300,000 lookups a month; past that it stops blocking until the month ends |
 | Your lookups are seen by | homepi, then Cloudflare and Quad9 | homepi, then the DNS you pick | NextDNS |
-| While homepi is off | lookups fail (below) | lookups fail (below) | not affected |
+| While homepi is off | devices that use it for DNS can't look up names until you change DNS back | same | not affected |
 | Memory on homepi | about 50 MB | about 50 MB | none |
 
 - **AdGuard Home fits homelab's rules:** one pinned program, no new packages, a config file that
@@ -55,29 +58,25 @@ Pi-hole](https://tailscale.com/kb/1114/pi-hole)).
   lookups need a second service. That is more to run and less in homelab's control.
 - **NextDNS** is the simplest, and it doesn't depend on homepi. But it is one more account and
   one more company that sees every lookup. Its free plan can stop blocking late in a busy month
-  (a phone makes several thousand lookups a day). It isn't "homelab's" either: nothing of it is
-  in this repo. It stays a good fallback if homepi ever proves unreliable.
+  (a home network can make far more than a phone alone). It isn't "homelab's" either: nothing of
+  it is in this repo. It stays a good fallback if homepi ever proves unreliable.
 
 ## While homepi is off
 
-- **Lookups fail on your devices while Tailscale is on.** Tailscale sends each lookup to homepi.
-  With no answer, apps can't find any site: the phone seems to have no internet. Tailscale's own
-  names (`*.ts.net`) still work. Nothing is blocked or leaked: lookups just stop.
-- **To get the internet back,** turn Tailscale off on the phone (one tap in its app). Or, for all
-  devices at once, turn off **Override DNS servers** in Tailscale's admin console. When homepi is
-  back, it all works again by itself.
-- **The other way (not recommended):** add a public nameserver as a second one. Tailscale asks
-  all nameservers at once and takes the fastest answer
-  ([Tailscale DNS](https://tailscale.com/kb/1054/dns)). So when homepi is on, a public server
-  answers many lookups too, and those aren't blocked (or, with AdGuard's public DNS, are blocked
-  by its lists, not yours). Your allowlist and the admin page's log then cover only part of your
-  lookups. That would undo most of the point of running it on homepi.
-- **While homepi is on, but AdGuard Home stops:** systemd restarts it within seconds. If it
-  stops 5 times in 10 minutes, systemd gives up, and you get a loud alarm: "Ad blocking stopped:
-  devices with Tailscale on can't look up names", with what to do.
-- **homepi itself never uses AdGuard Home** (Tailscale's `--accept-dns=false` on homepi, as
-  Tailscale's guide says). So homepi's own lookups, its alarms, its daily update and the
-  Shipify box on it don't depend on AdGuard Home. That alarm can always go out.
+- **Devices that use homepi as DNS can't load sites.** They can still reach the router and the
+  internet, but with no DNS answer they can't find names, so the internet seems down.
+- **To get the internet back,** set the router's DNS back to its old value. Or, for one device,
+  set a manual DNS server on it for a while (for example, the router, `1.1.1.1` or `9.9.9.9`).
+  When homepi is back, put it back.
+- **The other way (not recommended):** add a public second nameserver on the router. Clients do
+  not treat that as a clean "use this only if the first fails" backup. Many use any DNS server
+  they get, or race them. Then many lookups bypass your block list, your allowlist and your log.
+  That would undo most of the point of running it on homepi.
+- **While homepi is on, but AdGuard Home stops:** systemd restarts it within seconds. If it stops
+  5 times in 10 minutes, systemd gives up, and you get a loud alarm: "Ad blocking stopped: home
+  devices can't look up names", with what to do.
+- **homepi itself never uses AdGuard Home.** Its own lookups, its alarms, its daily update and
+  the Shipify box on it don't depend on the ad blocker. That alarm can always go out.
 
 ## When a site breaks, and looking after it
 
@@ -86,37 +85,34 @@ Pi-hole](https://tailscale.com/kb/1114/pi-hole)).
   page, at your choice.
 - **A site or an app breaks** (a link that doesn't open, a login that fails): on the admin page,
   open **Query log**, find the name that was blocked at that time, and tap **Unblock**. It works
-  at once (the phone can keep the old answer for a minute).
+  at once (the device can keep the old answer for a minute).
 - **Just now, without looking:** on the admin page, **Disable protection** for 1 minute, 10
-  minutes or 1 hour. Blocking comes back by itself. Or turn Tailscale off on the phone for a
-  moment.
+  minutes or 1 hour. Blocking comes back by itself. Or, on one device, set a manual DNS server
+  for a moment.
 - **Nothing to look after day to day:** the block list updates itself every day. The program
   updates by a PR you merge. The log keeps 7 days. Your unblocked names and other changes stay
   through every update.
-- **One place for it all:** the admin page. Nothing of it is on the router, on your phones or
-  in another account.
-- **Turning it off:** `MODULES=` on homepi, or for your devices only, **Override DNS servers**
-  off in Tailscale's admin console. The first removes all of it, your unblocked names too.
+- **One place for it all:** the admin page. Nothing of it is on the router beyond the one DNS
+  setting, nothing is on your phones, and there is no other account.
+- **Turning it off:** `MODULES=` on homepi, or change the router's DNS back. The first removes all
+  of it, your unblocked names too.
 
 ## Security
 
-- **Everything goes through Tailscale.** A phone's lookups travel to homepi inside Tailscale's
-  encrypted tunnel (WireGuard), and homepi sends them on encrypted (DNS over HTTPS). Nothing is
-  open on the router or to the internet. The admin page uses Tailscale Serve (your tailnet
-  only), never Tailscale Funnel (the internet).
-- **DNS (port 53)** listens only on homepi's Tailscale addresses (IPv4 and IPv6). The internet
-  and your home network have no route to those addresses. To be sure, the module's firewall
-  rule also drops port 53 traffic that doesn't come in through Tailscale (`tailscale0`): a
-  device on your home network can't use it even if it tries.
-- **The admin page** listens on `127.0.0.1:8082`. Tailscale serves it to your devices on port
-  8444, as it serves the camera's page on 8443. Ports 8082 and 8444 go into homelab's firewall
-  rule (`lib/firewall`): other users on homepi, such as a Shipify box's agent runs, can't open
-  it.
-- **No login on the admin page** (recommended), as for the camera's page: Tailscale is the
-  login. Since version 0.107.15, AdGuard Home refuses a request to change a setting that isn't
-  JSON, so another website open on your phone can't change it. The build checks this on the
-  pinned version. The other way: a password that install makes and shows once. That is one more secret to keep,
-  for little gain.
+- **DNS stays on your home network.** AdGuard Home listens on homepi's home-network address for
+  port 53. It is not the tailnet DNS server, and it does not listen on Tailscale for DNS.
+- **Nothing is open to the internet.** The router gives home devices the DNS server, but it does
+  not publish it outward. Homelab's firewall also keeps the DNS port tied to the home-network
+  interface: it should not answer on Tailscale or any other interface.
+- **The admin page** listens on `127.0.0.1:8082`. Devices on your home network cannot open that
+  port directly. If Tailscale is on homepi, Tailscale Serve exposes it on port 8444 for remote
+  access from your own box or workpi. Ports 8082 and 8444 go into homelab's firewall rule
+  (`lib/firewall`): other users on homepi, such as a Shipify box's agent runs, can't open them.
+- **No login on the admin page** (recommended), as for the camera's page: the page is on homepi
+  only, and Tailscale or local machine access is the boundary. If your tailnet has users beyond
+  your own devices, a password is the safer choice. Since version 0.107.15, AdGuard Home refuses
+  a request to change a setting that isn't JSON, so another website open in your browser can't
+  change it. The build checks this on the pinned version.
 - **AdGuard Home runs sandboxed:** a user of its own that systemd makes for it (`DynamicUser`),
   only the right to listen on port 53, no view of `/home`, `/srv` or homelab's camera files and
   alarm topic, and it writes only to its own folder (`/var/lib/homelab-adblock`).
@@ -143,7 +139,8 @@ modules/adblock/
 | | |
 |---|---|
 | `PORTS` | the local TCP ports it uses: they go into homelab's firewall rule |
-| `TAILNET_PORTS` | the ports it serves to your devices: the firewall drops traffic to them that doesn't come in through Tailscale (`53` for ad blocking) |
+| `LAN_PORTS` | the ports it serves on the home network (`53` for ad blocking) |
+| `TAILNET_PORTS` | the ports it serves through Tailscale only (`8444` for remote admin access) |
 | `module_up` | install it or bring it up to date. A second run changes nothing, and keeps its settings |
 | `module_check` | the checks: each prints ✓ or says what to fix, as install's own checks do |
 | `module_down` | remove all of it: service, page, files and settings |
@@ -162,12 +159,13 @@ none. A machine with only the alarm command (`install alarm`) runs no modules.
 - **A module taken out of `MODULES`:** the next install runs its `module_down`. Nothing of it is
   left behind.
 - **`install remove`:** each module's `module_down`, then the rest, as today.
-- **The firewall rule:** homelab's ports (8080, 8081, 8443) and each module's `PORTS`, closed
-  to other users on the machine; and each module's `TAILNET_PORTS`, open only through
-  Tailscale. Install writes both lists to `/opt/homelab/ports`, and `lib/firewall` reads it.
+- **The firewall rule:** homelab's ports (8080, 8081, 8443) and each module's `PORTS`, closed to
+  other users on the machine; each module's `LAN_PORTS`, open only on the home-network interface;
+  and each module's `TAILNET_PORTS`, open only through Tailscale. Install writes those lists to
+  `/opt/homelab/ports`, and `lib/firewall` reads them.
 - **A module's alarm when its service gives up:** one small shared unit,
-  `homelab-failed@.service`, which a module's service names in `OnFailure=`. Any later module
-  gets that alarm the same way.
+  `homelab-failed@.service`, which a module's service names in `OnFailure=`. Any later module gets
+  that alarm the same way.
 
 ## The ad blocking module
 
@@ -175,26 +173,25 @@ none. A machine with only the alarm command (`install alarm`) runs no modules.
   1. Downloads AdGuard Home at the pinned version (`ADGUARD_VERSION`, with a SHA-256 for each
      machine type: arm64 for homepi, amd64), only when the pin changed. It checks the checksum
      before it installs to `/opt/homelab/adblock/`.
-  2. Writes its first settings, only if there are none: DNS on homepi's Tailscale addresses, the
+  2. Writes its first settings, only if there are none: DNS on homepi's home-network address, the
      admin page on `127.0.0.1:8082`, no login, lookups by DNS over HTTPS to Cloudflare and Quad9,
      the AdGuard DNS filter, 7 days of log. After that, the admin page owns the settings: an
      update keeps your allowlist and changes.
-  3. Install keeps two lines true at every run: the admin page's address, and the Tailscale
-     addresses DNS listens on (they change only if homepi joins the tailnet again).
-  4. Sets homepi's own DNS apart from the tailnet's (`tailscale set --accept-dns=false`).
-  5. Starts `homelab-adblock` (restarts it only when the program or its unit changed), and
-     serves the admin page on port 8444.
+  3. Install keeps two lines true at every run: the admin page's address, and the home-network
+     address DNS listens on (it changes only if homepi's LAN address changes).
+  4. Starts `homelab-adblock` (restarts it only when the program or its unit changed).
+  5. If Tailscale is on, serves the admin page on port 8444. If not, it warns and keeps going:
+     DNS still works, with the admin page local on homepi only.
   6. The first time only, sends one alarm with the one step left (below).
-- **`module_check`:** the service runs; DNS answers on homepi's Tailscale address; a name on the
-  block list gets no answer; the admin page answers; other users on homepi can't open it. It
+- **`module_check`:** the service runs; DNS answers on homepi's home-network address; a name on
+  the block list gets no answer; the admin page answers; other users on homepi can't open it. It
   also confirms the protection at every install and daily update, and fails loudly if one is
-  missing: DNS and the admin page don't answer on homepi's home-network address; the admin page
-  listens only on `127.0.0.1`; `tailscale serve status` shows port 8444 for the tailnet only,
-  with no Funnel; the firewall rule holds ports 8082, 8444 and the `tailscale0`-only rule for
-  port 53.
+  missing: DNS does not answer on homepi's Tailscale address or any other wrong address; the admin
+  page listens only on `127.0.0.1`; if Tailscale is on, `tailscale serve status` shows port 8444
+  for the tailnet only, with no Funnel; the firewall rule holds ports 53, 8082 and 8444 with the
+  right LAN and Tailscale limits.
 - **`module_down`:** stops and removes the service, the admin page on 8444, the program and its
   settings.
-- **No Tailscale on the machine:** the module warns and does nothing, as the page does today.
 
 ## Native, not a container
 
@@ -204,35 +201,36 @@ without podman as a new dependency on homepi.
 
 A container can't hold homelab itself: it is the installer, and it writes systemd units and
 firewall rules on the machine. Tailscale, the firewall, systemd and the camera also stay native:
-they manage the machine (its `tailscale0` device, its rules, its USB camera). An app such as
-AdGuard Home fits a container well, and the module contract doesn't care which way a module runs:
-a later module may be a podman container (a systemd quadlet), and ad blocking may move into one,
-with no change to `install`'s steps. That general setup — podman on each machine, images pinned
-and updated by a merge — is its own piece of work, past this repo.
+they manage the machine. An app such as AdGuard Home fits a container well, and the module
+contract doesn't care which way a module runs: a later module may be a podman container (a systemd
+quadlet), and ad blocking may move into one, with no change to `install`'s steps. That general
+setup — podman on each machine, images pinned and updated by a merge — is its own piece of work,
+past this repo.
 
 ## The one step that stays yours
 
-Tailscale's DNS settings are on Tailscale's website, so install can't change them. When the
-module is first installed, you get an alarm, and install prints the same:
+Your router's DNS settings are on the router, so install can't change them. When the module is
+first installed, you get an alarm, and install prints the same:
 
-> In Tailscale's admin console, DNS (https://login.tailscale.com/admin/dns): Nameservers, Add
-> nameserver, Custom, enter `100.x.y.z` (homepi), Save. Then turn on **Override DNS servers**.
+> In your router's LAN or DHCP settings, set the DNS server it gives to clients to homepi's
+> address on your home network (`192.168.x.y` or similar). If the router can't do that, set the
+> DNS server on each device you want to use it.
 
-To stop ad blocking on all devices at once, turn **Override DNS servers** off there.
+To stop ad blocking on all devices at once, change the router's DNS back.
 
-If your tailnet has its own access rules, they must let your devices reach homepi on port 53.
-The default rules do.
+If you want remote access to the admin page, keep Tailscale on homepi. That is only for the page,
+not for DNS.
 
 ## What changes in this repo (the build PR)
 
 | File | Change |
 |---|---|
 | `install` | runs the modules (above); writes the ports list |
-| `lib/firewall` | reads the ports list; drops traffic to tailnet-only ports that doesn't come in through Tailscale |
+| `lib/firewall` | reads the ports list; keeps LAN ports on the home-network interface only, and tailnet ports through Tailscale only |
 | `modules/adblock/` | new: the module, its service and its first settings |
 | `systemd/homelab-failed@.service` | new: the alarm when a module's service gives up |
 | `defaults.conf` | `MODULES=adblock` |
-| `test/run` | the module contract for each module, the ports list, the first settings and the two lines install keeps, a module taken out, the boot order with the new unit |
+| `test/run` | the module contract for each module, the ports list, the first settings and the two lines install keeps, a module taken out, the boot order with the new unit, and ad blocking still working with no Tailscale |
 | `README.md`, `AGENTS.md` | ad blocking, modules, the check line with `modules/*/module` |
 
 Shellcheck: CI checks the files its command names. `test/run` also runs `shellcheck` on each
@@ -247,8 +245,8 @@ doc is that yes.
 
 1. The build PR comes by itself. Its CI runs `test/run`.
 2. You merge it. The next morning (about 04:30), homepi installs it: you get "Homelab updated",
-   and the alarm with the Tailscale step.
-3. You do the Tailscale step. Ads are then blocked on every device with Tailscale on.
+   and the alarm with the router step.
+3. You do the router step. Ads are then blocked on devices on your home network.
 
 This doc's own merge installs nothing on homepi: the daily update now skips changes to `docs/`,
 as it skips `README.md`.
@@ -258,9 +256,10 @@ as it skips `README.md`.
 Each has a recommended answer, which your merge accepts. Say otherwise in the task before you
 merge.
 
-1. **While homepi is off:** lookups fail on devices with Tailscale on (recommended), or a public
-   second nameserver that also answers while homepi is on?
-2. **The admin page:** no login, as the camera's page (recommended), or a password?
+1. **While homepi is off:** lookups fail on devices that use it for DNS (recommended), or a public
+   second nameserver that may answer first and bypass blocking?
+2. **The admin page:** no login, on homepi only and through Tailscale if you keep it (recommended),
+   or a password?
 3. **The camera:** stays in homelab's base (recommended), or moves into `modules/camera/` too? A
    move touches every camera file and test, for no change you see. It is worth it only when a
    machine needs ad blocking without the camera.

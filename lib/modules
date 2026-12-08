@@ -36,8 +36,9 @@ if [ "${1:-}" != down ]; then
   . "${HOMELAB_CONF:-$ETC/homelab.conf}"
   read -ra wanted <<< "$MODULES"
   for m in "${wanted[@]}"; do
-    [[ $m =~ ^[a-z0-9-]+$ ]] && [ -f "$src/$m/module" ] ||
+    if ! [[ $m =~ ^[a-z0-9-]+$ ]] || [ ! -f "$src/$m/module" ]; then
       fail "MODULES names \"$m\", but there's no such module. There are: $(cd "$src" && echo *)"
+    fi
   done
 fi
 

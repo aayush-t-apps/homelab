@@ -425,13 +425,134 @@ expect "a copy changed on the machine isn't overwritten" has "$(last .body)" "wa
 git -C "$t/src" remote set-url origin "$t/nowhere.git"
 lib/update 2>/dev/null || true
 expect "an unreachable repo says so" has "$(last .body)" "Couldn't reach the repo"
+git -C "$t/src" remote set-url origin "$t/origin.git"
+g -C "$t/src" reset -q --hard origin/main
+lib/update
+mkdir -p "$t/work/modules"
+change modules/x
+lib/update
+expect "a change to a module installs" is "$(calls)" 5
 unset HOMELAB_SRC HOMELAB_INSTALLED HOMELAB_INSTALL
+
+# modules: the contract, for each module in modules/
+for m in modules/*/; do
+  m=${m%/} name=${m#modules/}
+  out=$(OPT=/opt/homelab bash -c 'set -euo pipefail; . "$1"
+    for f in module_up module_check module_down; do declare -F "$f" >/dev/null || echo "no $f"; done
+    [[ "${PORTS:-} ${LAN_PORTS:-} ${TAILNET_PORTS:-}" =~ ^[0-9\ ]*$ ]] || echo "a port that is not a number"' _ "$m/module" 2>&1)
+  expect "module $name: reading it only sets its ports and its module_up, module_check and module_down" is "$out" ""
+  expect "module $name: its services' names start with homelab-" \
+    is "$(find "$m" \( -name '*.service' -o -name '*.timer' \) ! -name 'homelab-*' | wc -l)" 0
+  if command -v shellcheck >/dev/null; then
+    mapfile -t scripts < <(grep -l '^#!/usr/bin/env bash' "$m"/* || true)
+    expect "module $name: shellcheck" shellcheck -x "$m/module" "${scripts[@]}"
+  fi
+done
+
+# lib/modules: a stand-in repo with two modules, each noting what ran
+ms=$t/msrc
+mkdir -p "$ms/modules/one" "$ms/modules/two"
+echo 'PORTS="9001 9444" LAN_PORTS="53" TAILNET_PORTS="9444"' > "$t/ports-one"
+echo 'PORTS="9002"' > "$t/ports-two"
+for m in one two; do
+  printf '%s\n' "$(cat "$t/ports-$m")" \
+    "module_up() { [ ! -e \"$t/fail-$m\" ] || fail \"$m didn't start\"; echo \"up $m \$LAN_IF \$LAN_ADDR \$MODULE_DIR\" >> \"$t/mlog\"; }" \
+    "module_check() { echo \"check $m\" >> \"$t/mlog\"; }" \
+    "module_down() { echo \"down $m \$MODULE_DIR\" >> \"$t/mlog\"; }" > "$ms/modules/$m/module"
+done
+mods() { HOMELAB_OPT=$t/opt HOMELAB_SRC=$ms HOMELAB_LAN="eth9 192.168.7.7" lib/modules "$@"; }
+mlog() { cat "$t/mlog" 2>/dev/null; rm -f "$t/mlog"; }
+expect "MODULES is ad blocking, by default" is "$(MODULES=x; . defaults.conf; echo "$MODULES")" adblock
+settings 'MODULES="one two"'
+mods ports >/dev/null
+# shellcheck source=/dev/null
+expect "the modules' ports go in the firewall's list" \
+  is "$(. "$t/opt/ports"; echo "$PORTS|$LAN_PORTS|$TAILNET_PORTS|$LAN_IF")" "9001 9444 9002|53|9444|eth9"
+rules=$(HOMELAB_PORTS=$t/opt/ports lib/firewall rules)
+expect "the firewall closes them to other users here, with homelab's own" \
+  has "$rules" "tcp dport { 8080, 8081, 8443, 9001, 9444, 9002 } meta skuid { 0, $(id -u) } accept"
+expect "it keeps home-network ports to the home network's interface" \
+  has "$rules" 'meta l4proto { tcp, udp } th dport { 53 } iifname != { "lo", "eth9" } drop'
+expect "and Tailscale ports to Tailscale" has "$rules" 'tcp dport { 9444 } iifname != { "lo", "tailscale0" } drop'
+rules=$(HOMELAB_PORTS=$t/none lib/firewall rules)
+expect "no modules: homelab's own ports, and nothing else" \
+  is "$(grep -c 'dport { 8080, 8081, 8443 }' <<< "$rules") $(grep -c 'chain input' <<< "$rules" || true)" "2 0"
+echo 'PORTS="1 } ; flush ruleset ; {"' > "$t/bad-ports"
+# shellcheck disable=SC2016 # its own script
+expect "a list with anything but ports is refused" bash -c '! HOMELAB_PORTS=$1 lib/firewall rules 2>/dev/null' _ "$t/bad-ports"
+mods up >/dev/null
+expect "up: each module in MODULES, in order, with the home network and its folder" \
+  is "$(mlog)" "up one eth9 192.168.7.7 $ms/modules/one"$'\n'"up two eth9 192.168.7.7 $ms/modules/two"
+mods check >/dev/null
+expect "check: each module's checks" is "$(mlog | paste -sd ' ' -)" "check one check two"
+settings "MODULES=two"
+mods up >/dev/null
+expect "a module taken out of MODULES comes down, from its own copy" \
+  is "$(mlog | paste -sd '|' -)" "down one $t/opt/modules/one|up two eth9 192.168.7.7 $ms/modules/two"
+expect "and nothing of it is left" is "$(ls "$t/opt/modules")" two
+rm -r "$ms/modules/two"
+settings "MODULES="
+mods up >/dev/null
+expect "a module gone from the repo still comes down" is "$(mlog)" "down two $t/opt/modules/two"
+settings 'MODULES="one nope"'
+out=$(mods up 2>&1) && code=0 || code=$?
+expect "a name that isn't a module is refused, saying which there are" is "$code $(mlog)" "1 "
+expect "and why" has "$out" 'MODULES names "nope", but there'"'"'s no such module. There are: one'
+settings "MODULES=one"
+touch "$t/fail-one"
+out=$(mods up 2>&1) && code=0 || code=$?
+expect "a module that fails stops the install, saying why" is "$code ${out##*✗ }" "1 one didn't start"
+rm "$t/fail-one"
+HOMELAB_OPT=$t/opt HOMELAB_SRC=$root HOMELAB_LAN="eth0 192.168.1.5" settings MODULES=adblock
+HOMELAB_OPT=$t/opt HOMELAB_SRC=$root HOMELAB_LAN="eth0 192.168.1.5" lib/modules ports >/dev/null
+# shellcheck source=/dev/null
+expect "ad blocking: DNS on the home network, its admin page closed to other users and served through Tailscale" \
+  is "$(. "$t/opt/ports"; echo "$PORTS|$LAN_PORTS|$TAILNET_PORTS|$LAN_IF")" "8082 8444|53|8444|eth0"
+settings
+
+# ad blocking's settings, kept by modules/adblock/settings before it starts
+ab=$t/adblock.yaml
+ADBLOCK_ADDR=192.168.1.5 modules/adblock/settings modules/adblock/AdGuardHome.yaml "$ab"
+expect "its first settings: DNS on the home-network address only" \
+  is "$(sed -n '/^  bind_hosts:/,/^  port:/p' "$ab" | paste -sd '|' -)" "  bind_hosts:|    - 192.168.1.5|  port: 53"
+expect "the admin page on this machine only, with no login" \
+  is "$(grep -cxE '  address: 127\.0\.0\.1:8082|users: \[\]' "$ab")" 2
+expect "only AdGuard Home's own user may read them" is "$(stat -c %a "$ab")" 600
+expect "and the service keeps the admin page on 127.0.0.1:8082 at every start" \
+  has "$(grep '^ExecStart=' modules/adblock/homelab-adblock.service)" "--web-addr 127.0.0.1:8082 --no-check-update"
+printf '%s\n' "http:" "  address: 127.0.0.1:8082" "users: []" "dns:" "  bind_hosts:" "    - 0.0.0.0" "    - '::'" \
+  "  port: 53" "clients:" "  bind_hosts:" "    - stays" "user_rules:" "  - '@@||example.org^'" "schema_version: 35" > "$ab"
+ADBLOCK_ADDR=192.168.1.9 modules/adblock/settings modules/adblock/AdGuardHome.yaml "$ab"
+expect "settings it has: DNS moves to the new address, and only there" \
+  is "$(sed -n '/^dns:/,/^  port:/p' "$ab" | paste -sd '|' -)" "dns:|  bind_hosts:|    - 192.168.1.9|  port: 53"
+expect "and the rest stays yours" is "$(grep -c -e '- stays' -e 'example.org' "$ab")" 2
+printf 'dns:\n  bind_hosts: []\n  port: 53\n' > "$ab"
+ADBLOCK_ADDR=192.168.1.9 modules/adblock/settings modules/adblock/AdGuardHome.yaml "$ab"
+expect "an empty list gets the address" is "$(sed -n 3p "$ab")" "    - 192.168.1.9"
+printf 'dns:\n  port: 53\n' > "$ab"
+# shellcheck disable=SC2016 # their own scripts
+{
+expect "settings with no address to keep are refused (it would answer everywhere)" \
+  bash -c '! ADBLOCK_ADDR=192.168.1.9 modules/adblock/settings modules/adblock/AdGuardHome.yaml "$1" 2>/dev/null' _ "$ab"
+expect "and so is no address" bash -c '! ADBLOCK_ADDR= modules/adblock/settings modules/adblock/AdGuardHome.yaml "$1" 2>/dev/null' _ "$ab"
+}
+
+# failed: an alarm when systemd gives up on a module's service
+mkdir "$t/uf"
+printf '%s\n' "[Unit]" "Description=Ad blocking" "X-Alarm=Home devices can't look up names." > "$t/uf/homelab-x.service"
+HOMELAB_UNITS=$t/uf lib/failed homelab-x.service
+expect "a service systemd gave up on: a loud alarm, naming it" \
+  is "$(last '.query.title + " " + .query.priority')" "Stopped on $(hostname): Ad blocking 5"
+expect "with what it means, and what to do" \
+  has "$(last .body)" "Home devices can't look up names. It stopped 5 times in 10 minutes, so systemd stopped restarting it. To see why: journalctl -u homelab-x.service"
+expect "ad blocking's service asks for it" \
+  is "$(grep -c -e '^OnFailure=homelab-failed@%n.service' -e '^X-Alarm=' modules/adblock/homelab-adblock.service) $([ -e systemd/homelab-failed@.service ] && echo there)" "2 there"
 
 # The services start in an order systemd can keep at boot (a socket can't wait for an ordinary service).
 if command -v systemd-analyze >/dev/null; then
   mkdir "$t/units"
-  cp systemd/* "$t/units/"
-  printf '[Unit]\nWants=basic.target homelab-firewall.service homelab-camera.service homelab-camera.path homelab-api.socket homelab-check.timer homelab-motion.path homelab-update.timer\nAfter=basic.target\n' > "$t/units/boot.target"
+  cp systemd/* modules/*/homelab-* "$t/units/"
+  printf '[Unit]\nWants=basic.target homelab-firewall.service homelab-camera.service homelab-camera.path homelab-api.socket homelab-check.timer homelab-motion.path homelab-update.timer homelab-adblock.service\nAfter=basic.target\n' > "$t/units/boot.target"
   order=$(cd "$t/units" || exit; SYSTEMD_UNIT_PATH=$t/units: systemd-analyze verify --man=no boot.target 2>&1 | grep -i 'ordering cycle' || true)
   expect "the services start in an order systemd can keep at boot" is "$order" ""
 fi

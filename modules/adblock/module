@@ -1,0 +1,149 @@
+# shellcheck shell=bash disable=SC2034 # lib/modules reads the ports, and module_up the checksums
+# Ad blocking for your home devices: AdGuard Home, as the DNS server your router gives them
+# (docs/adblock.md). lib/modules reads this file in a subshell: it has step, ok, warn and fail,
+# $OPT, $ETC, $UNITS, $MODULE_DIR (this folder), and this machine's $LAN_IF and $LAN_ADDR.
+
+# Pinned: a new version is its own PR. Take both checksums from the release's checksums.txt.
+ADGUARD_VERSION=v1.0.2
+ADGUARD_SHA256_arm64=811d8c8a0ef66cc2950b98b0becf62d2f065b0306d2d8b5fba4f60c763ea0835
+ADGUARD_SHA256_amd64=65272303eebdbf85f12a752e3c6e779c2761aa77f98ee03f9ff20134314fec2c
+PORTS="8082 8444"    # the admin page, and Tailscale's way to it: homelab's user and root only
+LAN_PORTS="53"       # DNS, on the home network only
+TAILNET_PORTS="8444" # the admin page for your devices, through Tailscale only
+
+adblock_dir=$OPT/adblock
+adblock_unit=homelab-adblock.service
+
+adblock_put() { # file, where, mode: copies it only when it's different; true when it did
+  cmp -s "$1" "$2" && return 1
+  install -m "$3" "$1" "$2"
+}
+
+adblock_admin() { # the admin page's link for your devices, when Tailscale is here
+  local name
+  name=$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')
+  [ -z "$name" ] || echo "https://$name:8444"
+}
+
+module_up() {
+  step "Ad blocking (AdGuard Home $ADGUARD_VERSION)"
+  [[ $LAN_ADDR =~ ^(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\. ]] ||
+    fail "no home-network address here (${LAN_ADDR:-none}): ad blocking needs this machine on your home network. To run without it: MODULES= in $ETC/homelab.conf"
+  local arch sum tmp restart=''
+  case $(uname -m) in
+    aarch64) arch=arm64 ;;
+    x86_64) arch=amd64 ;;
+    *) fail "AdGuard Home isn't pinned for $(uname -m): to run without it, MODULES= in $ETC/homelab.conf" ;;
+  esac
+  sum=ADGUARD_SHA256_$arch
+  install -d -m 755 "$adblock_dir"
+  if [ "$(cat "$adblock_dir/version" 2>/dev/null)" = "$ADGUARD_VERSION $arch" ]; then
+    ok "already installed"
+  else
+    tmp=$(mktemp -d)
+    if ! curl -fsSL --retry 3 -o "$tmp/agh.tar.gz" \
+      "https://github.com/AdguardTeam/AdGuardHome/releases/download/$ADGUARD_VERSION/AdGuardHome_linux_$arch.tar.gz"; then
+      rm -rf "$tmp"
+      fail "couldn't download AdGuard Home: check the internet, then run this again"
+    fi
+    if ! echo "${!sum}  $tmp/agh.tar.gz" | sha256sum -c --status -; then
+      rm -rf "$tmp"
+      fail "AdGuard Home's download doesn't match its pinned checksum: nothing installed"
+    fi
+    tar -xzf "$tmp/agh.tar.gz" -C "$tmp" ./AdGuardHome/AdGuardHome
+    install -m 755 "$tmp/AdGuardHome/AdGuardHome" "$adblock_dir/AdGuardHome"
+    echo "$ADGUARD_VERSION $arch" > "$adblock_dir/version"
+    rm -rf "$tmp"
+    restart=1
+    ok "installed into $adblock_dir (checksum checked)"
+  fi
+
+  tmp=$(mktemp)
+  echo "ADBLOCK_ADDR=$LAN_ADDR" > "$tmp"
+  if adblock_put "$tmp" "$adblock_dir/env" 644; then restart=1; fi
+  rm -f "$tmp"
+  if adblock_put "$MODULE_DIR/settings" "$adblock_dir/settings" 755; then restart=1; fi
+  if adblock_put "$MODULE_DIR/AdGuardHome.yaml" "$adblock_dir/AdGuardHome.yaml" 644; then restart=1; fi
+  if adblock_put "$MODULE_DIR/$adblock_unit" "$UNITS/$adblock_unit" 644; then
+    systemctl daemon-reload
+    restart=1
+  fi
+  systemctl enable -q "$adblock_unit"
+  if [ -n "$restart" ] || ! systemctl is-active -q "$adblock_unit"; then
+    systemctl reset-failed "$adblock_unit" 2>/dev/null || true
+    systemctl restart "$adblock_unit" || fail "ad blocking didn't start: journalctl -u $adblock_unit -n 20"
+  fi
+  ok "DNS for your home devices: $LAN_ADDR (on $LAN_IF only), blocking ads and trackers"
+
+  if tailscale status >/dev/null 2>&1; then
+    tailscale serve --bg --https=8444 http://127.0.0.1:8082 >/dev/null || fail "Tailscale didn't take the admin page (above)"
+    ok "admin page: $(adblock_admin) (your devices on Tailscale only)"
+  else
+    warn "no Tailscale here: the admin page is on this machine only (http://127.0.0.1:8082). DNS works all the same"
+  fi
+
+  if [ ! -e "$adblock_dir/told" ]; then
+    local say
+    say="In your router's LAN or DHCP settings, set the DNS server it gives to devices to $LAN_ADDR, and keep this machine on that address (a DHCP reservation for $(hostname)). To stop ad blocking, set the router's DNS back."
+    warn "one step is yours: $say"
+    if alarm -p 3 -g shield "Ad blocking is ready on $(hostname): one step is yours" "$say" >/dev/null; then
+      touch "$adblock_dir/told"
+    else
+      warn "the alarm with that step didn't send (above): it tries again at the next install"
+    fi
+  fi
+}
+
+module_check() {
+  local admin rc=0 ts
+  systemctl is-active -q "$adblock_unit" || fail "ad blocking isn't running: journalctl -u $adblock_unit -n 20"
+  for _ in $(seq 20); do curl -sf -m 2 -o /dev/null http://127.0.0.1:8082/control/status && break; sleep 1; done
+  curl -sf -m 5 http://127.0.0.1:8082/control/status |
+    jq -e --arg a "$LAN_ADDR:53" '.running and .protection_enabled and .dns_addresses == [$a]' >/dev/null ||
+    fail "ad blocking doesn't serve DNS on $LAN_ADDR only, with protection on: open the admin page, or journalctl -u $adblock_unit -n 20"
+  # shellcheck disable=SC2016 # its own script
+  timeout 3 bash -c ': > "/dev/tcp/$1/53"' _ "$LAN_ADDR" 2>/dev/null ||
+    fail "DNS doesn't answer on $LAN_ADDR: journalctl -u $adblock_unit -n 20"
+  ok "ad blocking runs: DNS answers on $LAN_ADDR only"
+  local blocked=''
+  for _ in $(seq 15); do
+    if curl -sf -m 5 'http://127.0.0.1:8082/control/filtering/check_host?name=doubleclick.net' |
+      jq -e '.reason | startswith("Filtered")' >/dev/null; then blocked=1 && break; fi
+    sleep 2
+  done
+  if [ -n "$blocked" ]; then ok "a name on the block list is blocked (doubleclick.net)"
+  else warn "its block list isn't loaded yet (it downloads it once it's up): look again on the admin page"; fi
+  ts=$(tailscale ip -4 2>/dev/null | head -n 1 || true)
+  # shellcheck disable=SC2016 # its own script
+  if [ -n "$ts" ] && timeout 3 bash -c ': > "/dev/tcp/$1/53"' _ "$ts" 2>/dev/null; then
+    fail "DNS answers on the Tailscale address $ts too: it should answer on the home network only"
+  fi
+  [ "$(ss -Hltn 'sport = :8082' | awk '{ print $4 }' | sort -u)" = 127.0.0.1:8082 ] ||
+    fail "the admin page listens on more than 127.0.0.1:8082: ss -ltnp 'sport = :8082'"
+  runuser -u nobody -- curl -s -m 3 -o /dev/null http://127.0.0.1:8082/ || rc=$?
+  [ "$rc" = 7 ] || fail "other users here can open the admin page: the firewall isn't on (journalctl -u homelab-firewall)"
+  nft list chain inet homelab input 2>/dev/null | grep -q 'dport 53 iifname' ||
+    fail "the firewall doesn't keep DNS to the home network: sudo systemctl restart homelab-firewall"
+  ok "the admin page is on 127.0.0.1:8082, and other users here can't open it"
+  admin=$(adblock_admin)
+  if [ -n "$admin" ]; then
+    tailscale serve status --json | jq -e --arg k "${admin#https://}" '(.Web[$k].Handlers["/"].Proxy // "") == "http://127.0.0.1:8082"' >/dev/null ||
+      fail "Tailscale doesn't show the admin page on port 8444: tailscale serve status"
+    tailscale serve status --json | jq -e --arg k "${admin#https://}" '(.AllowFunnel[$k] // false) | not' >/dev/null ||
+      fail "the admin page is open to the internet (Funnel): tailscale funnel --https=8444 off"
+    ok "admin page: $admin, for your tailnet only (no Funnel)"
+  fi
+}
+
+module_down() {
+  step "Ad blocking: remove"
+  systemctl disable -q --now "$adblock_unit" 2>/dev/null || true
+  rm -f "$UNITS/$adblock_unit"
+  systemctl daemon-reload
+  tailscale serve --https=8444 off >/dev/null 2>&1 || true
+  rm -rf "$adblock_dir" /var/lib/private/homelab-adblock /var/lib/homelab-adblock
+  ok "removed: its service, admin page, program and settings"
+  local say="If your router gives devices this machine as their DNS server, set it back now: they can't look up names without it."
+  warn "$say"
+  alarm -p 4 -g warning "Ad blocking removed from $(hostname)" "$say" >/dev/null || warn "the alarm didn't send (above)"
+}

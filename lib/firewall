@@ -1,23 +1,54 @@
 #!/usr/bin/env bash
 # homelab-firewall: on this machine, only the homelab user and root (Tailscale, which shows your
-# devices the page) may open the camera (8080), the page's switch (8081) and the page (8443).
-# Other users here, such as a Shipify box's agent runs, can't. Traffic to other machines is untouched.
+# devices the page) may open the camera (8080), the page's switch (8081), the page (8443) and each
+# module's ports (PORTS). Other users here, such as a Shipify box's agent runs, can't. A module's
+# home-network ports (LAN_PORTS, such as DNS) answer only on the home network's interface, and its
+# Tailscale ports (TAILNET_PORTS) only through Tailscale. Install writes the modules' lists to
+# /opt/homelab/ports. Other traffic is untouched.
 set -euo pipefail
-case ${1:-} in
-  up)
-    uid=$(id -u homelab)
-    /usr/sbin/nft -f - <<EOF
+nft=${HOMELAB_NFT:-/usr/sbin/nft}
+ports=${HOMELAB_PORTS:-/opt/homelab/ports}
+
+csv() { local p out=''; for p in $1; do out+="$p, "; done; echo "${out%, }"; } # checked: digits only
+
+rules() {
+  local uid PORTS='' LAN_PORTS='' TAILNET_PORTS='' LAN_IF='' v
+  uid=$(id -u "${HOMELAB_USER:-homelab}")
+  # shellcheck source=/dev/null
+  [ ! -r "$ports" ] || . "$ports"
+  for v in "$PORTS" "$LAN_PORTS" "$TAILNET_PORTS"; do
+    [[ $v =~ ^[0-9\ ]*$ ]] || { echo "firewall: $ports has a port that isn't a number: $v" >&2; exit 1; }
+  done
+  [[ $LAN_IF =~ ^[A-Za-z0-9._-]*$ ]] || { echo "firewall: $ports has a bad interface: $LAN_IF" >&2; exit 1; }
+  local all
+  all=$(csv "8080 8081 8443 $PORTS")
+  cat <<EOF
 table inet homelab
 delete table inet homelab
 table inet homelab {
   chain output {
     type filter hook output priority 0; policy accept;
-    fib daddr type local tcp dport { 8080, 8081, 8443 } meta skuid { 0, $uid } accept
-    fib daddr type local tcp dport { 8080, 8081, 8443 } reject with tcp reset
+    fib daddr type local tcp dport { $all } meta skuid { 0, $uid } accept
+    fib daddr type local tcp dport { $all } reject with tcp reset
   }
-}
 EOF
-    ;;
-  down) /usr/sbin/nft delete table inet homelab 2>/dev/null || true ;;
-  *) echo "usage: firewall up|down" >&2; exit 2 ;;
+  if [ -n "${LAN_PORTS// /}${TAILNET_PORTS// /}" ]; then
+    echo "  chain input {"
+    echo "    type filter hook input priority 0; policy accept;"
+    if [ -n "${LAN_PORTS// /}" ]; then
+      echo "    meta l4proto { tcp, udp } th dport { $(csv "$LAN_PORTS") } iifname != { \"lo\"${LAN_IF:+, \"$LAN_IF\"} } drop"
+    fi
+    if [ -n "${TAILNET_PORTS// /}" ]; then
+      echo "    tcp dport { $(csv "$TAILNET_PORTS") } iifname != { \"lo\", \"tailscale0\" } drop"
+    fi
+    echo "  }"
+  fi
+  echo "}"
+}
+
+case ${1:-} in
+  up) rules | "$nft" -f - ;;
+  rules) rules ;;
+  down) "$nft" delete table inet homelab 2>/dev/null || true ;;
+  *) echo "usage: firewall up|down|rules" >&2; exit 2 ;;
 esac

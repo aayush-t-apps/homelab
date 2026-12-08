@@ -3,7 +3,8 @@
 # changes only what's different, and keeps your settings, your alarm topic and your photos. Run from
 # a clone at /opt/homelab/src, it also sets up the daily update (README: "A new device").
 #
-#   sudo ./install                 the camera, its alarms and its page
+#   sudo ./install                 the camera, its alarms and its page, and the modules in MODULES
+#                                  (ad blocking: README, "Ad blocking")
 #   sudo ./install alarm           only the alarm command (another machine that should raise alarms)
 #   sudo ./install remove [--yes]  take everything away again
 #
@@ -27,7 +28,8 @@ step() { printf '\n%s\n' "$*"; }
 ok() { printf '  ✓ %s\n' "$*"; }
 warn() { printf '  ! %s\n' "$*"; }
 fail() { printf '  ✗ %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,9s/^# \{0,1\}//p' "$0"; exit "${1:-0}"; }
+usage() { sed -n '2,10s/^# \{0,1\}//p' "$0"; exit "${1:-0}"; }
+modules() { HOMELAB_SRC=$here "$OPT/lib/modules" "$@"; } # modules/<name>/: lib/modules
 
 mode=all topic='' yes='' new_topic=''
 asked=("$@")
@@ -210,6 +212,7 @@ files() {
   install -m 644 "$here/defaults.conf" "$OPT/"
   ok "$OPT: the programs, the page and homelab's defaults"
   settings
+  modules ports
   install -d -m 750 -o homelab -g homelab "$VAR" "$VAR/state" "$VAR/data" "$VAR/data/motion"
   [ -e "$VAR/state/motion-sent" ] || install -m 640 -o homelab -g homelab /dev/null "$VAR/state/motion-sent"
   ok "$VAR: photos and state, the homelab user's only"
@@ -228,9 +231,9 @@ services() {
   for u in "$here"/systemd/*; do
     case $u in *homelab-update.*) ;; *) install -m 644 "$u" "$UNITS/" ;; esac # updates(): clones only
   done
-  for u in "$UNITS"/homelab-*; do # none left from older versions
+  for u in "$UNITS"/homelab-*; do # none left from older versions; a module's own are the module's
     case ${u##*/} in homelab-update.*) continue ;; esac
-    [ -e "$here/systemd/${u##*/}" ] || { systemctl disable -q --now "${u##*/}" 2>/dev/null || true; rm -f "$u"; }
+    [ -e "$here/systemd/${u##*/}" ] || compgen -G "$here/modules/*/${u##*/}" >/dev/null || { systemctl disable -q --now "${u##*/}" 2>/dev/null || true; rm -f "$u"; }
   done
   systemctl daemon-reload
   systemctl enable -q "${SERVICES[@]}"
@@ -288,6 +291,7 @@ checks() {
   ok "the page's switch answers (and refuses requests not from the page)"
   systemctl start homelab-check.service || fail "the camera check failed: journalctl -u homelab-check"
   ok "the camera check ran"
+  modules check
   if [ -t 0 ] || [ -n "$new_topic" ]; then # at your terminal, or a new topic; not on a daily update
     if [ -s "$snap" ]; then
       alarm -p 3 -g house -u "$(page_url)" "Homelab is set up" "This is how alarms look; the photo is the camera now." "$snap"
@@ -312,6 +316,7 @@ remove() {
     read -r -p "  Type yes to remove it all: " answer
     [ "$answer" = yes ] || fail "nothing removed"
   fi
+  if [ -x "$OPT/lib/modules" ]; then "$OPT/lib/modules" down || warn "a module didn't come off cleanly (above)"; fi
   local u
   systemctl stop 'homelab-*' 2>/dev/null || true
   for u in "$UNITS"/homelab-*; do [ -e "$u" ] && systemctl disable -q "${u##*/}" 2>/dev/null; done
@@ -357,6 +362,7 @@ case $mode in
     files
     services
     page
+    modules up
     checks
     updates
     done_with

@@ -1,0 +1,13 @@
+[Unit]
+Description=Homelab: an alarm when %i stops for good
+
+[Service]
+Type=oneshot
+User=homelab
+ExecStart=/opt/homelab/lib/failed %i
+# Sandboxed: no view of /home or /srv, nothing to change.
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/srv
+PrivateTmp=yes
+NoNewPrivileges=yes

@@ -1,0 +1,33 @@
+[Unit]
+Description=Homelab ad blocking (AdGuard Home), the DNS server for your home devices
+Requires=homelab-firewall.service
+After=homelab-firewall.service network-online.target
+Wants=network-online.target
+# It restarts by itself; after 5 stops in 10 minutes systemd gives up, and you get an alarm.
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+OnFailure=homelab-failed@%n.service
+X-Alarm=While it's stopped, home devices can't look up names: set your router's DNS back until it runs again.
+
+[Service]
+EnvironmentFile=/opt/homelab/adblock/env
+ExecStartPre=/opt/homelab/adblock/settings
+ExecStart=/opt/homelab/adblock/AdGuardHome -c /var/lib/homelab-adblock/AdGuardHome.yaml -w /var/lib/homelab-adblock --web-addr 127.0.0.1:8082 --no-check-update
+Restart=on-failure
+RestartSec=10
+# Sandboxed: a user of its own, only the right to listen on port 53, and nothing to change but its
+# own folder. No view of /home, /srv, the camera's files or the alarm topic.
+DynamicUser=yes
+StateDirectory=homelab-adblock
+StateDirectoryMode=0700
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/srv -/etc/homelab -/var/lib/homelab
+
+[Install]
+WantedBy=multi-user.target

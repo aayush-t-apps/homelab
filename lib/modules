@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# modules: runs homelab's modules for install. A module is a folder, modules/<name>/, with a file
+# `module` that sets PORTS, LAN_PORTS and TAILNET_PORTS and has module_up, module_check and
+# module_down (docs/adblock.md, "Modules"). MODULES (defaults.conf, or yours in homelab.conf) says
+# which run. Each module is read in a subshell of its own, so one can't change another.
+#
+#   modules ports    write the firewall's lists of the modules' ports (/opt/homelab/ports)
+#   modules up       bring each module in MODULES up, in order; take down one that's left MODULES
+#   modules check    each module's checks
+#   modules down     take down every module installed here (install remove)
+set -euo pipefail
+OPT=${HOMELAB_OPT:-/opt/homelab} ETC=${HOMELAB_ETC:-/etc/homelab} UNITS=${HOMELAB_UNITS:-/etc/systemd/system}
+src=${HOMELAB_SRC:-$OPT/src}/modules
+installed=$OPT/modules
+
+step() { printf '\n%s\n' "$*"; }
+ok() { printf '  ✓ %s\n' "$*"; }
+warn() { printf '  ! %s\n' "$*"; }
+fail() { printf '  ✗ %s\n' "$*" >&2; exit 1; }
+
+# This machine on the home network: its interface and address there (the way to the internet).
+lan() {
+  if [ -n "${HOMELAB_LAN+x}" ]; then echo "$HOMELAB_LAN"; return; fi
+  ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).* src \([0-9.]*\).*/\1 \2/p'
+}
+LAN_IF='' LAN_ADDR=''
+read -r LAN_IF LAN_ADDR < <(lan) || true
+export OPT ETC UNITS LAN_IF LAN_ADDR
+
+wanted=()
+if [ "${1:-}" != down ]; then
+  MODULES=''
+  # shellcheck source=/dev/null
+  . "${HOMELAB_DEFAULTS:-$OPT/defaults.conf}"
+  # shellcheck source=/dev/null
+  . "${HOMELAB_CONF:-$ETC/homelab.conf}"
+  read -ra wanted <<< "$MODULES"
+  for m in "${wanted[@]}"; do
+    [[ $m =~ ^[a-z0-9-]+$ ]] && [ -f "$src/$m/module" ] ||
+      fail "MODULES names \"$m\", but there's no such module. There are: $(cd "$src" && echo *)"
+  done
+fi
+
+run() { # folder, then what to run: the module's file is read in this subshell only
+  (
+    export MODULE_DIR=$1 # its own folder, for its files
+    # shellcheck source=/dev/null
+    . "$1/module"
+    shift
+    "$@"
+  )
+}
+
+case ${1:-} in
+  ports)
+    all='' lan_ports='' tailnet_ports=''
+    ports_of() { echo "${PORTS:-}|${LAN_PORTS:-}|${TAILNET_PORTS:-}"; }
+    for m in "${wanted[@]}"; do
+      IFS='|' read -r p l n < <(run "$src/$m" ports_of)
+      [[ "$p $l $n" =~ ^[0-9\ ]*$ ]] || fail "module $m: its PORTS, LAN_PORTS and TAILNET_PORTS must be numbers"
+      all+=" $p" lan_ports+=" $l" tailnet_ports+=" $n"
+    done
+    words() { local w; read -ra w <<< "$1"; echo "${w[*]}"; } # one space apart
+    all=$(words "$all") lan_ports=$(words "$lan_ports") tailnet_ports=$(words "$tailnet_ports")
+    install -d -m 755 "$OPT"
+    printf '%s\n' "# The modules' ports, for lib/firewall: install writes it from MODULES." \
+      "PORTS=\"$all\"" "LAN_PORTS=\"$lan_ports\"" "TAILNET_PORTS=\"$tailnet_ports\"" \
+      "LAN_IF=\"$LAN_IF\"" > "$OPT/ports.new"
+    mv "$OPT/ports.new" "$OPT/ports"
+    ok "the firewall's list of the modules' ports: $OPT/ports"
+    ;;
+  up)
+    for m in "$installed"/*/; do # one that's left MODULES: all of it goes
+      [ -d "$m" ] || continue
+      m=$(basename "$m")
+      case " ${wanted[*]} " in *" $m "*) continue ;; esac
+      run "$installed/$m" module_down
+      rm -rf "${installed:?}/$m"
+    done
+    for m in "${wanted[@]}"; do
+      run "$src/$m" module_up
+      install -d -m 755 "$installed"
+      rm -rf "${installed:?}/$m"
+      cp -R "$src/$m" "$installed/$m" # its own copy, to take it down even once it's gone from the repo
+    done
+    ;;
+  check) for m in "${wanted[@]}"; do run "$src/$m" module_check; done ;;
+  down)
+    for m in "$installed"/*/; do
+      [ -d "$m" ] || continue
+      run "$m" module_down
+      rm -rf "$m"
+    done
+    ;;
+  *) echo "usage: modules ports|up|check|down" >&2; exit 2 ;;
+esac

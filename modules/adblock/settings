@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Runs before AdGuard Home starts (homelab-adblock.service), as its own user: puts its first
+# settings in place when it has none, then keeps DNS on this machine's home-network address
+# (ADBLOCK_ADDR, which install writes). Everything else in the settings is the admin page's.
+#   settings [first settings] [settings]
+set -euo pipefail
+first=${1:-/opt/homelab/adblock/AdGuardHome.yaml}
+conf=${2:-/var/lib/homelab-adblock/AdGuardHome.yaml}
+addr=${ADBLOCK_ADDR:-}
+[[ $addr =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "no home-network address (ADBLOCK_ADDR): run sudo /opt/homelab/src/install" >&2; exit 1; }
+umask 077
+[ -s "$conf" ] || grep -v '^#' "$first" > "$conf"
+# dns.bind_hosts: the one address, whatever the list had.
+awk -v addr="$addr" '
+  /^[^ #]/ { dns = ($0 ~ /^dns:/) }
+  dns && /^  bind_hosts:/ { print "  bind_hosts:"; print "    - " addr; skip = 1; next }
+  skip && /^    - / { next }
+  { skip = 0; print }' "$conf" > "$conf.new"
+grep -qx "    - $addr" "$conf.new" || { rm -f "$conf.new"; echo "$conf has no dns.bind_hosts: AdGuard Home would answer everywhere" >&2; exit 1; }
+if cmp -s "$conf" "$conf.new"; then rm -f "$conf.new"; else mv "$conf.new" "$conf"; fi

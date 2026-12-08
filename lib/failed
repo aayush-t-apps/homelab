@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# failed <unit>: a loud alarm when systemd gives up restarting a homelab service. A module's service
+# names homelab-failed@%n.service in OnFailure=, and may say what it means for you in X-Alarm=.
+set -euo pipefail
+unit=${1:?usage: failed <unit>}
+file=${HOMELAB_UNITS:-/etc/systemd/system}/$unit
+what=$(sed -n 's/^Description=//p' "$file" 2>/dev/null | head -n 1)
+means=$(sed -n 's/^X-Alarm=//p' "$file" 2>/dev/null | head -n 1)
+"${ALARM_BIN:-alarm}" -p 5 -g rotating_light "Stopped on $(hostname): ${what:-$unit}" \
+  "${means:+$means }It stopped 5 times in 10 minutes, so systemd stopped restarting it. To see why: journalctl -u $unit -n 20. Running sudo /opt/homelab/src/install again starts it."

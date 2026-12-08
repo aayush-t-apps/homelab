@@ -1,0 +1,33 @@
+# Ad blocking's first settings (docs/adblock.md). Install puts them in place once; after that the
+# admin page owns them, and an update keeps your changes. Two things stay as homelab sets them at
+# every start: the admin page on 127.0.0.1:8082 (homelab-adblock.service), and DNS on this
+# machine's home-network address (the settings script). Anything missing here is AdGuard Home's
+# own default.
+http:
+  address: 127.0.0.1:8082
+users: []
+dns:
+  bind_hosts:
+    - 127.0.0.1
+  port: 53
+  upstream_dns:
+    - https://dns.cloudflare.com/dns-query
+    - https://dns.quad9.net/dns-query
+  bootstrap_dns:
+    - 1.1.1.1
+    - 9.9.9.9
+filtering:
+  protection_enabled: true
+  filtering_enabled: true
+  filters_update_interval: 24
+filters:
+  - enabled: true
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+    name: AdGuard DNS filter
+    id: 1
+querylog:
+  enabled: true
+  interval: 7d
+log:
+  enabled: true
+schema_version: 35

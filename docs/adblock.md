@@ -1,7 +1,7 @@
 # Design: ad blocking for your devices, homelab's first module
 
-**Status:** proposed. Your merge accepts it, with the choices marked "recommended". The build
-then follows in its own PR, which passes `test/run`.
+**Status:** accepted (your merge, with the choices marked "recommended"). Built: AdGuard Home
+v1.0.2, in `modules/adblock/`.
 
 ## What you get
 

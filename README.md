@@ -2,8 +2,8 @@
 
 Your home, watched from one small Linux machine (such as homepi or workpi). A USB camera you turn on when you
 leave: you see it from your phone, and each movement sends you a photo. And one `alarm` command
-anything else can use to tell you something. It costs nothing, and while the camera is off, nothing
-runs for it.
+anything else can use to tell you something. And ad blocking for every device on your home network
+(below). It costs nothing, and while the camera is off, nothing runs for it.
 
 ## How it works
 
@@ -49,7 +49,7 @@ runs for it.
 - **The machine's health,** camera on or off, in the same minute check: you hear once, and once
   when it's over, if the disk has less than 2 GB free, if it reaches 80 °C (a Raspberry Pi then
   slows itself down; over below 70 °C), or if a homelab service stopped (the firewall, the page's
-  switch, the camera's or the motion photos' watch). Each alarm says what to do.
+  switch, the camera's or the motion photos' watch, or ad blocking). Each alarm says what to do.
 - **The page:** the live view, the switch, the camera's state, the day's recording and the last
   week's motion photos.
   Tapping an alarm opens it.
@@ -62,17 +62,21 @@ runs for it.
 | Settings | `/etc/homelab/homelab.conf` (this machine's), `/opt/homelab/defaults.conf` (homelab's) | anyone on the machine (no secrets) |
 | Motion photos, the recording and state | `/var/lib/homelab` | the `homelab` user and root |
 | Programs and the page | `/opt/homelab`, `/usr/local/bin/alarm` | anyone (it's this repo) |
+| Ad blocking's settings, allowed names and log of lookups | `/var/lib/homelab-adblock` | AdGuard Home's own user and root |
 | The code | this repo | no secrets in it, ever |
 
 Nothing is in GitHub's secrets, Shipify or Cloudflare.
 
 How things talk:
 
-- **Out:** the machine sends alarms to ntfy.sh over HTTPS. That's the only connection it starts.
-- **In:** only through Tailscale, from your own devices, to the page on port 8443. Nothing is open
-  to the internet, and the router needs no change.
-- **Inside the machine:** the camera (8080) and the page's switch (8081) listen on 127.0.0.1 only,
-  and a firewall rule lets only the `homelab` user and root (Tailscale) open them, or the page.
+- **Out:** the machine sends alarms to ntfy.sh over HTTPS. Ad blocking asks Cloudflare and Quad9
+  for the names it doesn't block (DNS over HTTPS), and gets its block list from AdGuard once a day.
+- **In:** through Tailscale, from your own devices, to the page on port 8443 and ad blocking's
+  admin page on 8444; and DNS (port 53) from your home network only. Nothing is open to the
+  internet. The router changes only for ad blocking: the DNS server it gives devices.
+- **Inside the machine:** the camera (8080), the page's switch (8081) and ad blocking's admin page
+  (8082) listen on 127.0.0.1 only, and a firewall rule lets only the `homelab` user and root
+  (Tailscale) open them, or the pages.
   Other users, such as a Shipify box's agent runs, can't.
 - **Whoever knows the topic** can read your alarms and their photos, so it's long and random and
   never appears in a command line, a log, the page or this repo. To replace it:
@@ -101,8 +105,9 @@ One checked step at a time; a step that fails says what to fix:
 5. writes the settings, starts the services, and opens the page on Tailscale at
    `https://<machine>.<tailnet>.ts.net:8443`;
 6. shows you the topic: in ntfy tap **+**, enter it, tap **Subscribe**, then press Enter;
-7. checks it all, and sends a test alarm with the camera's picture;
-8. sets up the daily update (below).
+7. starts ad blocking, and sends you the one step that's yours: the router (below);
+8. checks it all, and sends a test alarm with the camera's picture;
+9. sets up the daily update (below).
 
 **Try it:** open the page, tap **Motion alarms**, wave at the camera: a photo arrives. Unplug it:
 "Camera offline" within 3 minutes; plug it back in: "Camera back". Tap **Off** when done.
@@ -118,6 +123,31 @@ it asks for it (ntfy shows it), so it never shows on a command line.
 - **An alarm:** tap it for the page. The live view is smooth (about 7 Mbit/s); tap the picture for
   one picture a second, which saves mobile data (it starts that way when your phone saves data).
 - **Someone else** can subscribe to the same topic in their ntfy app.
+
+## Ad blocking
+
+Ads and trackers are blocked on every device on your home network: phones, laptops, the TV. No
+app on them, and no Tailscale for it. [AdGuard Home](https://github.com/AdguardTeam/AdGuardHome)
+on the machine is their DNS server: it blocks the names on its list (the AdGuard DNS filter), and
+asks Cloudflare and Quad9 for the rest, encrypted. Why this way, and not Pi-hole or NextDNS:
+[docs/adblock.md](docs/adblock.md).
+
+- **The one step that's yours,** once (install alarms it): in your router's LAN or DHCP settings,
+  set the DNS server it gives devices to the machine's home-network address (the alarm says it,
+  such as `192.168.1.5`). Give the machine that address for good, too: a DHCP reservation, on the
+  same page. Devices pick it up when they next join the Wi-Fi.
+- **The admin page:** `https://<machine>.<tailnet>.ts.net:8444`, from your devices on Tailscale
+  (no login: Tailscale is the door). What was blocked, and from which device.
+- **A site or an app breaks:** on the admin page, **Query log**, find the blocked name at that
+  time, **Unblock**. Or **Disable protection** for a few minutes. Your changes stay through
+  updates.
+- **While the machine is off,** devices that use it can't look up names: the internet seems down.
+  Set the router's DNS back (or a manual DNS, such as `1.1.1.1`, on one device) until it's back.
+  If ad blocking itself stops and won't restart, you get a loud alarm saying so.
+- **Nothing to look after:** the block list updates itself daily, the log keeps 7 days, and a new
+  AdGuard Home comes by a PR (its version is pinned, with its checksum).
+- **Turn it off:** `MODULES=` in `/etc/homelab/homelab.conf`, then `sudo /opt/homelab/src/install`.
+  It takes all of it away, and alarms you to set the router's DNS back first.
 
 ## Settings
 
@@ -143,6 +173,7 @@ Two files, read in this order:
 | `KEEP_DAYS` | days to keep motion photos | `7` |
 | `RECORD_EVERY` | seconds between the recording's pictures (`0`: no recording) | `5` |
 | `RECORD_HOURS` | hours to keep the recording | `24` |
+| `MODULES` | the modules this machine runs (`MODULES=`: none). Run the install after a change | `adblock` |
 
 Use the long option names: the motion plugin doesn't take `-l`.
 
@@ -199,7 +230,8 @@ Homelab can share its machine (homepi or workpi) with a Shipify box. They don't 
 - **Don't edit `/opt/homelab/src`:** it follows `main`, and a change made there stops the updates
   (the alarm says so). Changes go by a PR.
 - **Remove:** `sudo /opt/homelab/src/install remove` takes away the services, page, programs, this
-  copy, settings, topic, photos, user and group. The build packages stay.
+  copy, settings, topic, photos, user and group, and ad blocking. The build packages stay. Set the
+  router's DNS back first.
 
 ## When something's wrong
 
@@ -212,6 +244,8 @@ Homelab can share its machine (homepi or workpi) with a Shipify box. They don't 
 | The page doesn't open | Tailscale on? On the machine, `tailscale serve status` lists port 8443 |
 | The switch says it didn't switch | `journalctl -u 'homelab-api*' -n 20` |
 | The page says the last alarm didn't reach your phone | ntfy.sh allows 250 alarms a day; the next motion photo tries again |
+| No internet on home devices | The machine off, or ad blocking stopped? Set the router's DNS back for now. `journalctl -u homelab-adblock -n 20` |
+| A site or app breaks at home | Admin page, **Query log**, **Unblock** its name |
 
 Logs: `journalctl -u 'homelab-*'`. Status: `systemctl list-units 'homelab-*'`.
 
@@ -238,9 +272,19 @@ Logs: `journalctl -u 'homelab-*'`. Status: `systemctl list-units 'homelab-*'`.
 | `lib/status` | the page's status: written by the check, a new photo and the switch |
 | `defaults.conf` | homelab's settings, before this machine's own |
 | `lib/camera-switch`, `lib/api` | the camera's switch, and the page's way to it |
-| `lib/firewall` | the rule that keeps other users here out |
+| `lib/firewall` | the rule that keeps other users here out, and modules' ports where they belong |
+| `lib/modules` | runs the modules for install (below) |
+| `lib/failed` | the alarm when systemd gives up on a module's service (`homelab-failed@`) |
+| `modules/adblock/` | ad blocking: AdGuard Home's pin, its service, first settings and checks |
 | `lib/update` | the daily update |
 | `systemd/` | the services: `homelab-camera` (and its path: on when the camera is), `homelab-motion` (path), `homelab-check` (timer), `homelab-api` (socket), `homelab-firewall`, `homelab-update` (timer) |
 | `www/index.html` | the page |
 | `test/run` | the tests, against a stand-in for ntfy and the camera |
 | `docs/` | designs, for your yes before they're built (an update doesn't install them) |
+
+## Modules
+
+A service beside the camera is a module: a folder `modules/<name>/` with a file `module` that
+says its ports and how to bring it up, check it and take it down (`lib/modules` has the contract).
+Install runs the ones in `MODULES`, and takes down one that leaves it. A new module is a design
+first (`docs/`), then a folder: nothing else in `install` changes.
